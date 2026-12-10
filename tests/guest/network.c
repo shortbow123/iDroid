@@ -302,6 +302,15 @@ static int local_datagram(void) {
   struct pollfd p = {to, POLLIN, 0};
   int bad = sendto(from, "ping", 4, 0, (struct sockaddr*)&addr, size) != 4 || poll(&p, 1, 2000) != 1 ||
             recv(to, buf, sizeof buf, 0) != 4 || memcmp(buf, "ping", 4);
+  // Datagrams nothing reads: the sender is told there is no room, and never made to wait.
+  char block[1024] = {0};
+  int sent = 0;
+  errno = 0;
+  while (!bad && sent < 100000 && sendto(from, block, sizeof block, 0, (struct sockaddr*)&addr, size) == sizeof block) ++sent;
+  if (!bad && (sent == 100000 || errno != ENOBUFS)) {
+    printf("local datagram: %d sent to a socket nothing reads, then errno %d\n", sent, errno);
+    bad = 1;
+  }
   printf("local datagram: %s\n", bad ? "failed" : "ok");
   close(to);
   close(from);

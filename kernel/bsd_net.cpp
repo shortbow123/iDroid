@@ -46,9 +46,27 @@ constexpr int kIpOutIf = 0x25e0;
 // The most of a socket address that is written to the guest (XNU's SOCK_MAXADDRLEN).
 constexpr uint32_t kNameMax = 255;
 
+constexpr int kInertBits = 1024;  // descriptors these sets take
+
+// Local datagram sockets made by socket(). XNU never makes their sender wait: a datagram
+// for a socket whose buffer is full fails with ENOBUFS, where Linux would block (a client of
+// a socket that launchd holds and nothing reads yet would hang).
+std::atomic<uint64_t> g_local_dgram[kInertBits / 64];
+
+void set_local_dgram(int fd, bool v) {
+  if (fd < 0 || fd >= kInertBits) return;
+  uint64_t bit = 1ull << (fd & 63);
+  if (v) g_local_dgram[fd >> 6].fetch_or(bit, std::memory_order_relaxed);
+  else g_local_dgram[fd >> 6].fetch_and(~bit, std::memory_order_relaxed);
+}
+
+bool is_local_dgram(int fd) {
+  return fd >= 0 && fd < kInertBits &&
+         (g_local_dgram[fd >> 6].load(std::memory_order_relaxed) & (1ull << (fd & 63))) != 0;
+}
+
 // Tracks inert PF_SYSTEM control socketpairs so blocking sends cannot hang if their
 // unread peer buffer fills.
-constexpr int kInertBits = 1024;
 std::atomic<uint64_t> g_inert_ctl[kInertBits / 64];
 
 void set_inert_ctl(int fd, bool v) {
@@ -56,11 +74,18 @@ void set_inert_ctl(int fd, bool v) {
   uint64_t bit = 1ull << (fd & 63);
   if (v) g_inert_ctl[fd >> 6].fetch_or(bit, std::memory_order_relaxed);
   else g_inert_ctl[fd >> 6].fetch_and(~bit, std::memory_order_relaxed);
+  if (!v) set_local_dgram(fd, false);  // (a descriptor that is new, or closed)
 }
 
 bool is_inert_ctl(int fd) {
   return fd >= 0 && fd < kInertBits &&
          (g_inert_ctl[fd >> 6].load(std::memory_order_relaxed) & (1ull << (fd & 63))) != 0;
+}
+
+// sendto's and sendmsg's result on such a socket.
+Sys sent(int fd, ssize_t r) {
+  if (r < 0 && errno == EAGAIN && is_local_dgram(fd)) return Sys::fail(d::err(ENOBUFS));
+  return host(r);
 }
 
 bool fill_random(uint8_t* dst, size_t n) {
@@ -344,8 +369,8 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     if (control_len) {
       if (int e = control_to_host(gp<uint8_t>(h.control), control_len, &msg, control)) return Sys::fail(e);
     }
-    int sflags = flags | MSG_NOSIGNAL | (is_inert_ctl(fd) ? MSG_DONTWAIT : 0);
-    return host(sendmsg(fd, &msg, sflags));
+    int sflags = flags | MSG_NOSIGNAL | (is_inert_ctl(fd) || is_local_dgram(fd) ? MSG_DONTWAIT : 0);
+    return sent(fd, sendmsg(fd, &msg, sflags));
   }
   // As many descriptors as the guest's buffer has room for: the host closes the rest
   // itself and says that it did (MSG_CTRUNC).
@@ -384,7 +409,10 @@ Sys open_socket(int domain, int type, int protocol) {
     if (type != SOCK_STREAM && type != SOCK_DGRAM) return Sys::fail(d::err(ESOCKTNOSUPPORT));
     if (protocol) return Sys::fail(d::EPROTONOSUPPORT_);
     int fd = socket(AF_UNIX, type, 0);
-    if (fd >= 0) set_inert_ctl(fd, false);
+    if (fd >= 0) {
+      set_inert_ctl(fd, false);
+      set_local_dgram(fd, type == SOCK_DGRAM);
+    }
     return host(fd);
   }
   if (domain == 2 || domain == 30) {
@@ -856,9 +884,9 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
     case B_sendto: case B_sendto_nocancel: {
       Address addr;
       int e = a[4] ? addr.read(a[4], a[5]) : 0;
-      int sflags = MSG_NOSIGNAL | message_flags(a[3]) | (is_inert_ctl(fd) ? MSG_DONTWAIT : 0);
-      *out = e ? Sys::fail(e) : host(sendto(fd, gp<void>(a[1]), a[2], sflags,
-                                            a[4] ? addr.ptr() : nullptr, a[4] ? addr.len : 0));
+      int sflags = MSG_NOSIGNAL | message_flags(a[3]) | (is_inert_ctl(fd) || is_local_dgram(fd) ? MSG_DONTWAIT : 0);
+      *out = e ? Sys::fail(e) : sent(fd, sendto(fd, gp<void>(a[1]), a[2], sflags,
+                                                a[4] ? addr.ptr() : nullptr, a[4] ? addr.len : 0));
       return true;
     }
     case B_sendmsg: case B_sendmsg_nocancel: case B_recvmsg: case B_recvmsg_nocancel:
