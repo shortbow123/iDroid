@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.kip.idroid">
     <!-- The package name is this build's own (TRADEMARKS.md); the classes stay in the Java package
-         dev.idroid.panel, which scripts/build-apk.sh also gives R (aapt2 --custom-package). -->
+         dev.idroid.panel, which scripts/build-apk.sh also gives R (the custom package it passes to aapt2). -->
     <!-- No versionCode or versionName here: scripts/build-apk.sh takes them from git. -->
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
