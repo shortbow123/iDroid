@@ -25,4 +25,7 @@ for src in tests/guest/*.c tests/guest/*.m; do
   xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g \
     -fobjc-arc -framework Foundation -framework IOKit $extra -lsqlite3 "$src" -o "build/guest/$name"
 done
+# The DNS bridge, which the dnssd test starts on a socket of its own.
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -Wall -fblocks \
+  guest/dns/idroid-dns.c -o build/guest/idroid-dns
 ls build/guest

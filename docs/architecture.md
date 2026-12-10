@@ -114,9 +114,19 @@ the app's network access:
 
 - Outbound access is enabled by default for every guest app and background service,
   including daemons started before an app is opened.
-- The optional `idroid-dns` daemon answers `Network.framework` address lookups through
-  Android's resolver (IPv4 only). `Network.framework` sees a single interface; network
-  changes are not signalled yet.
+- The optional `idroid-dns` daemon stands in for `mDNSResponder` on both of its lookup
+  endpoints and answers through Android's resolver (IPv4 only): the Mach service
+  `com.apple.dnssd.service` (`Network.framework`), and the DNS-SD socket
+  `/var/run/mDNSResponder`, which `getaddrinfo`, `gethostbyname` and the `DNSService*`
+  calls of `libsystem_dnssd` connect to. `launchd` makes that socket for the daemon's job
+  (`fwprep job`); other record types, browsing and registering services get no answers.
+- Unix-domain sockets (`AF_UNIX`) are host sockets at the guest path's host path, with
+  descriptor passing (`SCM_RIGHTS`) and the peer's identity (`LOCAL_PEERPID`,
+  `LOCAL_PEERCRED`, `LOCAL_PEERTOKEN`).
+- Interfaces (`kernel/bsd_ifnet.cpp`): `getifaddrs` and the interface `ioctl`s show `lo0`
+  and one Wi-Fi interface, `en0`, with the addresses the Android device currently routes
+  from. It is the interface `Network.framework`'s paths are on; network changes are not
+  signalled yet, and `configd` has no network service for it (Settings shows no network).
 - Listening sockets accept connections from the device itself only (loopback), so firmware
   services that bind every interface (`lockdownd`, remote pairing) are not exposed on the
   Android device's network.

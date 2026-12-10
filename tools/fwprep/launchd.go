@@ -441,6 +441,75 @@ func installerJob() map[string]any {
 	}
 }
 
+// The DNS bridge stands where mDNSResponder does for name lookups: the Mach service that
+// Network.framework asks, and the socket that getaddrinfo and the DNS-SD calls connect to,
+// which launchd makes for the job that has it. idroid-dns asks launchd for it by this name.
+const dnsService = "com.apple.dnssd.service"
+const dnsSocketName = "dev.idroid.dns.listeners"
+const dnsSocketPath = "/var/run/mDNSResponder"
+
+// Where mDNSResponder's own socket is while the bridge has the path: one nothing asks at.
+// (A job without the socket would make its own at the path, over the bridge's.)
+const mdnsIdleSocketPath = "/var/run/mDNSResponder.firmware"
+
+func dnsJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.dns",
+		"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
+		"UserName":         "mobile",
+		"MachServices":     map[string]any{dnsService: true},
+		"Sockets": map[string]any{dnsSocketName: map[string]any{
+			"SockFamily":   "Unix",
+			"SockPathName": dnsSocketPath,
+			"SockPathMode": 0o666,
+		}},
+	}
+}
+
+// samePlist: whether two values are the same once written (a number read from a property
+// list is not of the type it was written from).
+func samePlist(a, b any) bool {
+	x, errA := plist.Marshal(a, plist.XMLFormat)
+	y, errB := plist.Marshal(b, plist.XMLFormat)
+	return errA == nil && errB == nil && string(x) == string(y)
+}
+
+// dnsJobs gives the bridge its job and mDNSResponder's lookup endpoints where it is
+// installed, and gives them back where it is not. It reports whether the jobs changed.
+func dnsJobs(lds map[string]any, installed bool) bool {
+	changed := false
+	mdns, _ := lds[mdnsJobKey].(map[string]any)
+	services, _ := mdns["MachServices"].(map[string]any)
+	sockets, _ := mdns["Sockets"].(map[string]any)
+	listeners, _ := sockets["Listeners"].(map[string]any)
+	path := dnsSocketPath
+	if installed {
+		path = mdnsIdleSocketPath
+		if job := dnsJob(); !samePlist(lds[dnsJobKey], job) {
+			lds[dnsJobKey] = job
+			changed = true
+		}
+		if services[dnsService] != nil {
+			delete(services, dnsService)
+			changed = true
+		}
+	} else {
+		if lds[dnsJobKey] == nil {
+			return false
+		}
+		delete(lds, dnsJobKey)
+		changed = true
+		if services != nil {
+			services[dnsService] = true
+		}
+	}
+	if listeners != nil && listeners["SockPathName"] != path {
+		listeners["SockPathName"] = path
+		changed = true
+	}
+	return changed
+}
+
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
 // missing or differ (`fwprep data`, and `fwprep job`, which the app runs before a boot when
 // the cache lacks them: pruneLaunchdCache makes the cache again from the firmware's).
@@ -463,24 +532,9 @@ func ensureOwnJobs(root string) error {
 	}
 	want := installerJob()
 	changed := !reflect.DeepEqual(lds[installerJobKey], want)
-	mdns, _ := lds[mdnsJobKey].(map[string]any)
-	services, _ := mdns["MachServices"].(map[string]any)
-	const service = "com.apple.dnssd.service"
 	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
-	if err == nil && services != nil {
-		job := map[string]any{
-			"Label":            "dev.idroid.dns",
-			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
-			"UserName":         "mobile",
-			"MachServices":     map[string]any{service: true},
-		}
-		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
-		delete(services, service)
-		lds[dnsJobKey] = job
-	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
-		delete(lds, dnsJobKey)
-		services[service] = true
-		changed = true
+	if err == nil || os.IsNotExist(err) {
+		changed = dnsJobs(lds, err == nil) || changed
 	}
 	if !changed {
 		return nil

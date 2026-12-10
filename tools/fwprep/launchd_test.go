@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -74,13 +75,19 @@ func TestDNSJob(t *testing.T) {
 	}
 	const service = "com.apple.dnssd.service"
 	const control = "com.apple.mDNSResponder.control"
-	mdns := map[string]any{"MachServices": map[string]any{service: true, control: true}}
+	mdns := map[string]any{
+		"MachServices": map[string]any{service: true, control: true},
+		"Sockets": map[string]any{"Listeners": map[string]any{
+			"SockFamily": "Unix", "SockPathName": dnsSocketPath, "SockPathMode": 438,
+		}},
+	}
 	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{mdnsJobKey: mdns}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(daemon, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	var written os.FileInfo
 	for _, installed := range []bool{true, true, false} {
 		if !installed {
 			if err := os.Remove(daemon); err != nil {
@@ -104,8 +111,28 @@ func TestDNSJob(t *testing.T) {
 		if ok != installed || services[control] != true || (services[service] == true) == installed {
 			t.Fatalf("installed=%t: DNS job %#v, mDNS services %#v", installed, job, services)
 		}
-		if installed && job["MachServices"].(map[string]any)[service] != true {
+		// The socket's path is the bridge's while it is installed, and mDNSResponder's own
+		// socket is elsewhere: it would make one at the path if it had none.
+		own := jobs[mdnsJobKey].(map[string]any)["Sockets"].(map[string]any)["Listeners"].(map[string]any)
+		if (own["SockPathName"] == dnsSocketPath) == installed || own["SockFamily"] != "Unix" {
+			t.Fatalf("installed=%t: mDNS socket %#v", installed, own)
+		}
+		if !installed {
+			continue
+		}
+		if job["MachServices"].(map[string]any)[service] != true {
 			t.Fatal("bridge did not claim DNS-SD")
+		}
+		socket, _ := job["Sockets"].(map[string]any)[dnsSocketName].(map[string]any)
+		if socket["SockPathName"] != dnsSocketPath || socket["SockFamily"] != "Unix" || fmt.Sprint(socket["SockPathMode"]) != "438" {
+			t.Fatalf("bridge's socket: %#v", socket)
+		}
+		if stat, err := os.Stat(cache); err != nil {
+			t.Fatal(err)
+		} else if written == nil {
+			written = stat
+		} else if !os.SameFile(written, stat) {
+			t.Fatal("a cache that had the jobs was written again")
 		}
 	}
 }

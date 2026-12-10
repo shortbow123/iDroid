@@ -98,8 +98,10 @@ final class GuestFiles {
             // A binary plist keeps its strings as they are: the label is in it once the job is.
             byte[] all = readAll(cache);
             String jobs = new String(all, java.nio.charset.StandardCharsets.ISO_8859_1);
-            if (jobs.contains("dev.idroid.installd") &&
-                    jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists()) return;
+            // (The DNS bridge's job as it is now has the name of its socket as well.)
+            boolean dns = new File(root, "usr/libexec/idroid-dns").exists();
+            if (jobs.contains("dev.idroid.installd") && jobs.contains("dev.idroid.dns") == dns
+                    && jobs.contains("dev.idroid.dns.listeners") == dns) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
