@@ -28,8 +28,11 @@ extern char** environ;
 static pid_t bridge = -1;
 
 static int fail(const char* what) {
-  printf("%s\nFAILED\n", what);
-  if (bridge > 0) kill(bridge, SIGKILL);
+  int status = 0;
+  printf("%s (errno %d)\n", what, errno);
+  if (bridge > 0 && waitpid(bridge, &status, WNOHANG) == bridge) printf("the DNS bridge ended, status %#x\n", status);
+  else if (bridge > 0) kill(bridge, SIGKILL);
+  puts("FAILED");
   return 1;
 }
 
@@ -107,8 +110,9 @@ int main(void) {
 
   // A connection of one request: which daemon this is.
   uint32_t version = 0, size = sizeof version;
-  if (DNSServiceGetProperty(kDNSServiceProperty_DaemonVersion, &version, &size) != kDNSServiceErr_NoError || !version)
-    return fail("no daemon version");
+  DNSServiceErrorType e = DNSServiceGetProperty(kDNSServiceProperty_DaemonVersion, &version, &size);
+  printf("daemon version %u (error %d)\n", version, e);
+  if (e != kDNSServiceErr_NoError || !version) return fail("no daemon version");
 
   // A connection of one operation: both families' addresses of a name.
   struct Answers both = {0};
