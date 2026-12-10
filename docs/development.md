@@ -76,6 +76,10 @@ IDROID_TARGET=local scripts/test-guest.sh
   ```sh
   adb shell run-as com.kip.idroid cat files/ikernel.log
   ```
+- **Watch the log on the boot screen:** turn on "Show the log while iOS starts" in the app's
+  settings (long-press the app's icon). The next boot runs with `--log proc` and the boot
+  screen shows the log's last lines under the progress bar, along with whatever
+  `files/ikernel.args` asks for.
 - **Pass `ikernel` flags to the app's next boot:** write one argument per line in
   `files/ikernel.args`.
 - **Run a different guest binary instead of `launchd` in the app:** put the guest executable
@@ -88,7 +92,7 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 
 | Option | Effect |
 | --- | --- |
-| `--log trap,missing,load,vm,path,enter,caller,frames` | What to trace: every trap, unimplemented calls, loaded images, memory operations, path translation, trap entries, callers' stacks; `frames` logs once per second the display swaps shown and how long each waited |
+| `--log trap,missing,load,vm,path,enter,caller,frames,proc` | What to trace: every trap, unimplemented calls, loaded images, memory operations, path translation, trap entries, callers' stacks; `frames` logs once per second the display swaps shown and how long each waited; `proc` logs one line for each program that starts and each process that exits |
 | `--only PROG,…` | Trace only the named programs |
 | `--guest-env K=V` | Add an environment variable to traced programs (`OS_ACTIVITY_DT_MODE=1` routes `os_log` to `stderr`) |
 | `--probe ADDR[:HITS[:REG:OFF[:OFF2]]]` | Log registers (and optional memory dereference) when execution hits a guest address |

@@ -95,11 +95,17 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   socket. The kernel checks the peer UID and waits up to two seconds for a valid initial report
   when the app configures the socket. IOKit reads one report per request and notifies clients
   with active registrations when the gauge changes.
-- **Boot screen & icon (`BootAnimation.java`, `tools/gen_logo.py`).** While iOS has no frame
-  yet, displays the iDroid logo (an Android robot with an apple on its belly).
-  `BootAnimation.java` animates the robot tipping its head open and the apple hopping in,
-  currently disabled (`PanelView.ANIMATE`) so 60 FPS redraws do not compete for CPU during
-  iOS boot. `tools/gen_logo.py` generates the launcher icon vectors and
+- **Boot screen & icon (`BootAnimation.java`, `BootProgress.java`, `BootLog.java`,
+  `tools/gen_logo.py`).** Until iOS's Home Screen is up (`HomeReady.java`), displays the
+  iDroid logo (an Android robot with an apple on its belly). `BootAnimation.java` animates
+  the robot tipping its head open and the apple hopping in, once; after that the picture
+  holds still, so 60 FPS redraws do not compete for CPU during iOS boot. Under the robot a
+  progress bar shows how far the boot is (`BootProgress.java`): it moves by the clock
+  against how long earlier boots on this device took to reach the panel link and the Home
+  Screen, waits short of each until the boot reports it, and is redrawn ten times a second.
+  With "Show the log while iOS starts" on in the app's settings, the boot is started with
+  `--log proc` and the screen also shows the last lines of `files/ikernel.log`
+  (`BootLog.java`). `tools/gen_logo.py` generates the launcher icon vectors and
   `assets/idroid-logo.svg`.
 - **IPA installer (`InstallActivity.java`, `Installer.java`, `guest/installer/`).** Sharing
   or opening an `.ipa` with iDroid ("Install in iOS") unpacks the `.app` into an inbox in

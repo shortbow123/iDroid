@@ -26,11 +26,13 @@ final class HomeReady {
         new File(dir(c), NAME).delete();
     }
 
+    private final Context app;
     private final File dir;
     private final PanelView panel;
     private FileObserver observer;
 
     HomeReady(Context c, PanelView panel) {
+        this.app = c.getApplicationContext();
         this.dir = dir(c);
         this.panel = panel;
     }
@@ -56,6 +58,9 @@ final class HomeReady {
     }
 
     private void check() {
-        panel.onReady(new File(dir, NAME).exists());
+        File f = new File(dir, NAME);
+        boolean ready = f.exists();
+        if (ready) BootProgress.homeCame(app, f.lastModified());  // how long this boot took: the next one's bar
+        panel.onReady(ready);
     }
 }

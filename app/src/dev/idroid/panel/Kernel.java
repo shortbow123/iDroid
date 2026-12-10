@@ -43,6 +43,7 @@ final class Kernel {
         killAll();  // what is left of a boot that no longer serves the panel
         File home = home(c);
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
+        BootProgress.begin(c);  // and the boot screen's bar starts again
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         java.util.List<String> cmd = new java.util.ArrayList<>();
         cmd.add(ikernel);
@@ -52,6 +53,10 @@ final class Kernel {
         cmd.add(BatteryLink.socketPath(c).getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
+        if (BootLog.shown(c)) {  // the boot screen shows the log: what starts and ends, for it to show
+            cmd.add("--log");
+            cmd.add("proc");
+        }
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);

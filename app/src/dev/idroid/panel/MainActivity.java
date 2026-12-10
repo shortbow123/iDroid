@@ -147,6 +147,9 @@ public final class MainActivity extends Activity {
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             Kernel.State state = Kernel.boot(app);
             homeReady.start();  // after the boot: a new one has removed what the last said
+            // After that as well: a system that is up gets no bar. The log is this boot's by now.
+            boolean running = state == Kernel.State.RUNNING;
+            panel.setBoot(running ? BootProgress.current(app) : null, running && BootLog.shown(app));
             if (state == Kernel.State.FAILED)
                 panel.setStatus(app.getString(R.string.status_failed), app.getString(R.string.status_failed_detail));
             else if (first)
@@ -162,6 +165,7 @@ public final class MainActivity extends Activity {
         sound.stop();
         link.stop();
         homeReady.stop();
+        panel.setBoot(null, false);  // nobody watches the boot from here on
         link = new PanelLink(panel);
         panel.setLink(link);
         super.onStop();

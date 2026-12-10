@@ -28,7 +28,8 @@ import java.io.InputStream;
 /**
  * The app's settings: what the launcher's shortcut opens (a long press on the app's icon,
  * res/xml/shortcuts.xml). Checking for a new version (UpdateCheck), reporting a problem on
- * GitHub with this device's facts filled in, about the app, and the licenses. A task of its
+ * GitHub with this device's facts filled in, the boot screen's log (BootLog), about the app,
+ * and the licenses. A task of its
  * own (AndroidManifest.xml), so that opening it leaves iOS's where it is.
  */
 public final class SettingsActivity extends Activity {
@@ -144,9 +145,20 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
         if (collecting) logsDetail.setText(R.string.logs_collecting);
+        bootLog(row(g, getString(R.string.settings_boot_log), "", v -> {
+            BootLog.show(this, !BootLog.shown(this));
+            render();
+        }));
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
+    }
+
+    /** The boot log's row says whether it is on. */
+    private void bootLog(TextView detail) {
+        boolean on = BootLog.shown(this);
+        detail.setText(on ? R.string.settings_boot_log_on : R.string.settings_boot_log_off);
+        detail.setTextColor(on ? GREEN : GREY);
     }
 
     private void about() {

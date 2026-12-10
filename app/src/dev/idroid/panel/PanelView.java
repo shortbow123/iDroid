@@ -33,6 +33,11 @@ import java.nio.ByteBuffer;
  * iOS's own boot screen (the Apple logo) never shows; then the panel fades in over it. A touch
  * then cuts the story short.
  *
+ * Under the animation, while iOS boots: a bar that says how far the boot is (BootProgress), as
+ * the one under a phone's own boot logo, and where the settings ask for it the boot's log
+ * (BootLog). The story over, these are all that moves, and they are drawn a few times a
+ * second: iOS needs the processor more.
+ *
  * When the Home Screen is up: iOS says it has finished starting (onReady), and the Apple logo
  * still stands, still, for a second or so. Then iOS takes it away, moving: the frames that
  * come after the word are that, and when they stop (or after a while, if the Home Screen
@@ -53,6 +58,16 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * keep coming have after MOVING_MS; with none at all it is gone NO_FRAMES_MS after the word.
      */
     private static final long QUIET_MS = 300, MOVING_MS = 1500, NO_FRAMES_MS = 3000;
+    /** The boot's bar: how wide and thick it is, of the panel's width, and how far under the robot. */
+    private static final float BAR_WIDTH = 0.34f, BAR_HEIGHT = 0.009f, BAR_BELOW = 0.085f;
+    /** How fast it comes to be there, how fast it follows the boot, and how close to it counts as there. */
+    private static final long BAR_IN_MS = 400, BAR_FOLLOWS_MS = 250;
+    private static final float BAR_THERE = 0.003f;
+    private static final int BAR_TRACK = 0xFF3A3A3C, BAR_FILL = 0xFFF5F5F7;
+    /** How often the bar and the log are drawn while nothing else moves. */
+    private static final long SLOW_TICK_MS = 100;
+    /** The log's letters, of the panel's width, and what is left free around its lines. */
+    private static final float LOG_TEXT = 0.021f, LOG_MARGIN = 0.05f;
 
     private final Object lock = new Object();
     private Bitmap frame;              // guarded by lock
@@ -68,6 +83,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private final RectF screen = new RectF();
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint logPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
     private boolean waking;            // main thread: the touch under way is the side button
     private volatile String status = "", statusDetail = "";  // none for an ordinary boot
@@ -78,8 +95,21 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private long splashStart;          // guarded by lock; when the animation began, 0 while it is not shown
     private long splashFade;           // guarded by lock; when it began to fade into the picture, or 0
     private boolean ticking;           // main thread: a frame callback is pending
+    private boolean slowTicking;       // main thread: a slow one is
+    private BootProgress boot;         // guarded by lock; the boot under way, or null: none is known of
+    // Guarded by lock: the bar, since when it shows (0: it does not), how full it is drawn, how
+    // full the boot says, and when it was last drawn.
+    private long barSince, barAt;
+    private float barValue, barTarget;
+    private final BootLog log;
+    private volatile boolean logShown; // the boot screen shows the log
     private final Choreographer.FrameCallback tick = nanos -> {
         ticking = false;
+        draw();
+        keepMoving();
+    };
+    private final Runnable slowTick = () -> {
+        slowTicking = false;
         draw();
         keepMoving();
     };
@@ -89,7 +119,24 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         getHolder().addCallback(this);
         textPaint.setColor(Color.LTGRAY);
         textPaint.setTextAlign(Paint.Align.CENTER);
+        logPaint.setColor(0xFF8E8E93);
+        logPaint.setTypeface(android.graphics.Typeface.MONOSPACE);
+        log = new BootLog(context);
         java.util.Arrays.fill(pointerOfFinger, -1);
+    }
+
+    /**
+     * The boot the bar under the animation is of (null: none, and no bar), and whether the
+     * boot's log shows there. Any thread.
+     */
+    void setBoot(BootProgress b, boolean showLog) {
+        synchronized (lock) {
+            if (b == null || boot == null || b.started != boot.started) barSince = barAt = 0;
+            boot = b;
+        }
+        logShown = showLog;
+        draw();
+        post(this::keepMoving);
     }
 
     /** What the screen says while there is no picture. */
@@ -177,7 +224,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 // The frames the link brings are under the animation, which fades off them; the
                 // GPU's layer is over it and fades in instead (placeLayer), the animation whole under it.
                 if (frame != null && panelOn && shown > 0) c.drawBitmap(frame, null, screen, bitmapPaint);
-                if (splashStart != 0) drawSplash(c, splashTime(now), frame != null ? 1 - shown : 1);
+                if (splashStart != 0) drawSplash(c, now, splashTime(now), frame != null ? 1 - shown : 1);
+                else barSince = barAt = 0;
                 c.restore();
             } finally {
                 getHolder().unlockCanvasAndPost(c);
@@ -187,18 +235,29 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         DisplayLink.alpha(this, alpha);
     }
 
-    /** Keeps the picture moving while the animation tells its story or fades, or may soon start. */
+    /**
+     * Keeps the picture moving while the animation tells its story or fades, or may soon start,
+     * and while the bar comes or catches up with the boot; slowly while the bar and the log
+     * are all that moves.
+     */
     private void keepMoving() {
-        boolean moving;
+        boolean moving, slowly;
         synchronized (lock) {
             long now = SystemClock.uptimeMillis();
             boolean up = up(now);
             moving = surfaceReady && (splashStart == 0 ? !up
                     : splashFade != 0 || up || now - splashStart < (long) (BootAnimation.INTRO * 1000));
+            if (barSince != 0) moving |= surfaceReady && (now - barSince < BAR_IN_MS || barTarget - barValue > BAR_THERE);
+            slowly = surfaceReady && splashStart != 0 && (barSince != 0 || logShown);
         }
-        if (moving && !ticking) {
-            ticking = true;
-            Choreographer.getInstance().postFrameCallback(tick);
+        if (moving) {
+            if (!ticking) {
+                ticking = true;
+                Choreographer.getInstance().postFrameCallback(tick);
+            }
+        } else if (slowly && !slowTicking) {
+            slowTicking = true;
+            postDelayed(slowTick, SLOW_TICK_MS);
         }
     }
 
@@ -247,23 +306,75 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return splashFade == 0 ? 0 : Math.min(1, (float) (now - splashFade) / SPLASH_FADE_MS);
     }
 
-    /** The animation `t` seconds in, over the panel; under it, once its story is told, the status. */
-    private void drawSplash(Canvas c, float t, float opacity) {
+    /**
+     * The animation `t` seconds in at `now`, over the panel; under it the boot's bar, once the
+     * animation's story is told the status, and the boot's log. Holds lock.
+     */
+    private void drawSplash(Canvas c, long now, float t, float opacity) {
         int saved = opacity < 1 ? c.saveLayerAlpha(screen, (int) (255 * opacity)) : c.save();
         c.drawColor(Color.BLACK);
         float unit = screen.width() * SPLASH_WIDTH / BootAnimation.WIDTH;
         float cy = screen.centerY() - (BootAnimation.TOP + BootAnimation.BOTTOM) / 2 * unit;
         animation.draw(c, screen.centerX(), cy, unit, t);
+        float below = cy + BootAnimation.BOTTOM * unit;
+        drawBar(c, now, below + screen.width() * BAR_BELOW);
         float told = Math.max(0, Math.min(1, (t - BootAnimation.INTRO + 0.6f) / 0.6f));
         if (told > 0) {
-            float y = cy + BootAnimation.BOTTOM * unit + screen.width() * 0.14f;
+            float y = below + screen.width() * 0.19f;
             textPaint.setAlpha((int) (200 * told));
             textPaint.setTextSize(screen.width() * 0.045f);
             c.drawText(status, screen.centerX(), y, textPaint);
             textPaint.setTextSize(screen.width() * 0.03f);
             c.drawText(statusDetail, screen.centerX(), y + screen.width() * 0.07f, textPaint);
         }
+        if (logShown) drawLog(c, below + screen.width() * 0.32f);
         c.restoreToCount(saved);
+    }
+
+    /**
+     * The boot's bar, its middle at `y`: there from the moment a boot is seen that is not done,
+     * for as long as the animation shows (so not for a system that was up when the app came
+     * back to it), and as full as the boot is far; it follows the boot's jumps (the panel is
+     * there, the Home Screen is up) smoothly and never goes back. Holds lock.
+     */
+    private void drawBar(Canvas c, long now, float y) {
+        if (boot == null) {
+            barSince = barAt = 0;
+            return;
+        }
+        boolean done = ready || up(now);
+        if (barSince == 0) {
+            if (done) return;
+            barSince = now;
+        }
+        barTarget = boot.at(now, connected ? connectedAt : 0, done);
+        if (barAt == 0) barValue = barTarget;
+        else barValue += Math.max(0, barTarget - barValue) * (1 - (float) Math.exp(-(double) (now - barAt) / BAR_FOLLOWS_MS));
+        barAt = now;
+
+        float half = screen.width() * BAR_WIDTH / 2, r = Math.max(1.5f, screen.width() * BAR_HEIGHT / 2);
+        float left = screen.centerX() - half;
+        int alpha = (int) (255 * Math.min(1f, (float) (now - barSince) / BAR_IN_MS));
+        barPaint.setColor(BAR_TRACK);
+        barPaint.setAlpha(alpha);
+        c.drawRoundRect(left, y - r, left + 2 * half, y + r, r, r, barPaint);
+        barPaint.setColor(BAR_FILL);
+        barPaint.setAlpha(alpha);
+        // Not shorter than it is thick: its ends are round.
+        c.drawRoundRect(left, y - r, left + Math.max(2 * r, 2 * half * barValue), y + r, r, r, barPaint);
+    }
+
+    /** The boot's log from `top` down to the panel's end: its last lines, as many as fit, each as much as fits. Holds lock. */
+    private void drawLog(Canvas c, float top) {
+        String[] lines = log.lines();
+        float size = screen.width() * LOG_TEXT, step = size * 1.35f, margin = screen.width() * LOG_MARGIN;
+        int fit = Math.min(lines.length, (int) ((screen.bottom - margin - top) / step));
+        logPaint.setTextSize(size);
+        for (int i = 0; i < fit; ++i) {
+            String line = lines[lines.length - fit + i];
+            int n = logPaint.breakText(line, true, screen.width() - 2 * margin, null);
+            c.drawText(line, 0, n, screen.left + margin, top + size + i * step, logPaint);
+        }
     }
 
     // ---- the link (its reader thread) ----
@@ -330,6 +441,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             connected = isConnected;
             connectedAt = now;
             if (wasUp) downSince = now;
+            if (isConnected && boot != null) boot.panelCame(now);
         }
         if (isConnected) postDelayed(() -> { draw(); keepMoving(); }, READY_AT_LATEST_MS);
         if (!isConnected) java.util.Arrays.fill(pointerOfFinger, -1);
