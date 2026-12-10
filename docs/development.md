@@ -25,8 +25,8 @@ Two locations on a device can hold the firmware, selected via `IDROID_TARGET`
 - **`shell` (default):** `/data/local/tmp/idroid`, run as `adb`'s shell user. Logs go to
   `/data/local/tmp/idroid/boot.log` and any `ikernel` option can be passed directly to
   `scripts/boot.sh`.
-- **`app`:** the Android app's own data directory (`/data/user/0/dev.idroid.panel/files`),
-  accessed as the app's user via `run-as dev.idroid.panel`.
+- **`app`:** the Android app's own data directory (`/data/user/0/com.kip.idroid/files`),
+  accessed as the app's user via `run-as com.kip.idroid`.
 
 - **`local`:** this machine, which must be arm64 Linux (5.13 or later), with no device and
   no `adb`. `ikernel` is a static binary that needs only the Linux kernel, so the Android
@@ -74,7 +74,7 @@ IDROID_TARGET=local scripts/test-guest.sh
 
 - **View iOS log in the app:**
   ```sh
-  adb shell run-as dev.idroid.panel cat files/ikernel.log
+  adb shell run-as com.kip.idroid cat files/ikernel.log
   ```
 - **Pass `ikernel` flags to the app's next boot:** write one argument per line in
   `files/ikernel.args`.

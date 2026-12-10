@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The demo: the Android app (dev.idroid.panel) runs iOS itself. It carries ikernel; the
+# The demo: the Android app (com.kip.idroid) runs iOS itself. It carries ikernel; the
 # firmware lives in its data directory; opening the app boots launchd (up to SpringBoard)
 # and shows the phone's screen.
 #   scripts/demo.sh           # install the app, the firmware (first time), and open it
@@ -55,6 +55,6 @@ scripts/install-audio.sh
 # What the app's first-run guide would have the user do is done (the limit above, the
 # firmware): the app boots without it.
 dsh "touch $D/setup-by-script"
-adb shell am start -n $PKG/.MainActivity >/dev/null
+adb shell am start -n $PKG/dev.idroid.panel.MainActivity >/dev/null
 echo "The app is open and iOS is booting in it, up to the Home Screen (there is no lock screen)."
 echo "Log: adb shell run-as $PKG cat files/ikernel.log"
