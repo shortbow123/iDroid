@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "hostlink.h"
+#include "ifnet.h"
 #include "iokit.h"
 #include "darwin.h"
 #include "loader.h"
@@ -1124,6 +1125,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (a[2]) memset(gp<void>(a[2]), 0, 4);
           return Sys::ok();
       }
+      if (Sys r; (static_cast<uint32_t>(a[1]) & 0xff00) == ('i' << 8) &&
+                 if_ioctl(static_cast<int>(a[0]), static_cast<uint32_t>(a[1]), a[2], &r))
+        return r;
       if (struct stat img; (static_cast<uint32_t>(a[1]) & 0xff00) == ('d' << 8) &&
                            fd_is_disk(static_cast<int>(a[0]), &img)) {
         // <sys/disk.h>: the disk has 4096-byte blocks.

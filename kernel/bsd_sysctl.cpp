@@ -10,6 +10,7 @@
 #include <ctime>
 
 #include "darwin.h"
+#include "ifnet.h"
 #include "log.h"
 #include "memobj.h"
 #include "proc.h"
@@ -364,6 +365,8 @@ Sys sysctl(Ctx&, const uint64_t* a) {
     if (!dv.set) return Sys::fail(d::ENOENT_);
     return dyn_read(dv, a[2], a[3]);
   }
+  if (n >= 2 && name[0] == 4 && name[1] == 17)  // CTL_NET, PF_ROUTE: the interfaces, the routes
+    return route_sysctl(name, n, a[2], a[3]);
   const Entry* e = by_oid(name, n);
   if (!e) {
     if (n == 4 && name[0] == 1 && name[1] == 14 && name[2] == 1)  // KERN_PROC, KERN_PROC_PID

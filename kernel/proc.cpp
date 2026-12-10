@@ -777,6 +777,12 @@ int32_t host_pid_of(int32_t pid) {
   return p ? p->host_pid : -1;
 }
 
+int32_t pid_of_host(int32_t host_pid) {
+  shm::Hold h(g->lock);
+  Proc* p = by_host_pid(host_pid);
+  return p ? p->pid : -1;
+}
+
 // wait4(pid, status*, options, rusage*)
 trap::Sys wait4(trap::Ctx& c, const uint64_t* a) {
   int32_t gpid = static_cast<int32_t>(a[0]);

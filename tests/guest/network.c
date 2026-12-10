@@ -4,13 +4,20 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_dl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/ucred.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 enum { ip_out_if = 0x25e0 };  // Darwin private IP_OUT_IF
@@ -18,13 +25,16 @@ enum { ip_out_if = 0x25e0 };  // Darwin private IP_OUT_IF
 static int datagram(struct sockaddr* addr);
 static int sockopts_and_close_reuse(void);
 static int listener(void);
+static int local_stream(void);
+static int local_datagram(void);
+static int interfaces(void);
 static int http(int port);
 
 int main(int argc, char** argv) {
   struct sockaddr_in v4 = {.sin_len = sizeof v4, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
   struct sockaddr_in6 v6 = {.sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
   int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6) | sockopts_and_close_reuse() |
-            listener();
+            listener() | local_stream() | local_datagram() | interfaces();
   if (argc == 2) bad |= http(atoi(argv[1]));
   puts(bad ? "FAILED" : "done");
   return bad;
@@ -172,4 +182,164 @@ static int http(int port) {
   printf("HTTP: %.12s\n", response);
   close(fd);
   return strncmp(response, "HTTP/", 5) || strncmp(response + 9, "200", 3);
+}
+
+// (Longer, under the root's own path, than what the host takes for a socket's name.)
+#define LOCAL_NAME "/tmp/idroid-network-test-with-a-name-long-enough-for-any-root.sock"
+
+static socklen_t local_address(struct sockaddr_un* addr, const char* path) {
+  memset(addr, 0, sizeof *addr);
+  addr->sun_family = AF_UNIX;
+  strlcpy(addr->sun_path, path, sizeof addr->sun_path);
+  addr->sun_len = SUN_LEN(addr);
+  return addr->sun_len;
+}
+
+// A Unix-domain socket bound to a path: a socket in the file system, which a second one
+// connects to by that name. Each end learns the other's name and process, and a descriptor
+// crosses with a message (how launchd's sockets, the DNS-SD socket and their clients work).
+static int local_stream(void) {
+  struct sockaddr_un addr, got;
+  socklen_t size = local_address(&addr, LOCAL_NAME), len = sizeof got;
+  struct stat st = {0};
+  unlink(LOCAL_NAME);
+  int ls = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (ls < 0 || bind(ls, (struct sockaddr*)&addr, size) || listen(ls, 4)) { perror("local listen"); return 1; }
+  memset(&got, 0xaa, sizeof got);
+  if (lstat(LOCAL_NAME, &st) || !S_ISSOCK(st.st_mode) || getsockname(ls, (struct sockaddr*)&got, &len) ||
+      got.sun_family != AF_UNIX || len < size || strncmp(got.sun_path, LOCAL_NAME, sizeof LOCAL_NAME - 1)) {
+    printf("local: bound name, mode %o len %u family %u\n", st.st_mode, len, got.sun_family);
+    return 1;
+  }
+  if (bind(socket(AF_UNIX, SOCK_STREAM, 0), (struct sockaddr*)&addr, size) != -1 || errno != EADDRINUSE) {
+    perror("local: a second bind to the name");
+    return 1;
+  }
+  int c = socket(AF_UNIX, SOCK_STREAM, 0);
+  struct sockaddr_un nowhere;
+  socklen_t nowhere_size = local_address(&nowhere, "/tmp/idroid-network-test-nothing-here.sock");
+  if (c < 0 || connect(c, (struct sockaddr*)&nowhere, nowhere_size) != -1 || errno != ENOENT) {
+    perror("local: connect to no socket");
+    return 1;
+  }
+  if (connect(c, (struct sockaddr*)&addr, size)) { perror("local connect"); return 1; }
+  len = sizeof got;
+  int s = accept(ls, (struct sockaddr*)&got, &len);
+  if (s < 0 || got.sun_family != AF_UNIX) { printf("local: accept %d family %u\n", s, got.sun_family); return 1; }
+  len = sizeof got;
+  memset(&got, 0xaa, sizeof got);
+  if (getpeername(c, (struct sockaddr*)&got, &len) || got.sun_family != AF_UNIX ||
+      strncmp(got.sun_path, LOCAL_NAME, sizeof LOCAL_NAME - 1)) {
+    printf("local: peer name, len %u family %u\n", len, got.sun_family);
+    return 1;
+  }
+  pid_t pid = -1;
+  len = sizeof pid;
+  if (getsockopt(s, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) || pid != getpid()) {
+    printf("local: peer pid %d, errno %d\n", pid, errno);
+    return 1;
+  }
+  struct xucred cred;
+  len = sizeof cred;
+  if (getsockopt(s, SOL_LOCAL, LOCAL_PEERCRED, &cred, &len) || cred.cr_version != XUCRED_VERSION ||
+      cred.cr_uid != geteuid()) {
+    printf("local: peer credentials, errno %d\n", errno);
+    return 1;
+  }
+  // A pipe's reading end, sent along with a byte: what is written to the pipe is read from
+  // the descriptor that arrives.
+  int fds[2];
+  if (pipe(fds)) return 1;
+  union { struct cmsghdr header; char bytes[CMSG_SPACE(sizeof(int))]; } control;
+  memset(&control, 0, sizeof control);
+  control.header.cmsg_len = CMSG_LEN(sizeof(int));
+  control.header.cmsg_level = SOL_SOCKET;
+  control.header.cmsg_type = SCM_RIGHTS;
+  memcpy(CMSG_DATA(&control.header), &fds[0], sizeof(int));
+  char byte = 'x', text[8] = {0};
+  struct iovec part = {&byte, 1};
+  struct msghdr msg = {.msg_iov = &part, .msg_iovlen = 1, .msg_control = control.bytes,
+                       .msg_controllen = sizeof control.bytes};
+  if (sendmsg(c, &msg, 0) != 1) { perror("local: send a descriptor"); return 1; }
+  memset(&control, 0, sizeof control);
+  byte = 0;
+  msg.msg_controllen = sizeof control.bytes;
+  struct pollfd p = {s, POLLIN, 0};
+  if (poll(&p, 1, 2000) != 1 || recvmsg(s, &msg, 0) != 1 || byte != 'x') { perror("local: receive"); return 1; }
+  struct cmsghdr* cm = CMSG_FIRSTHDR(&msg);
+  int arrived = -1;
+  if (!cm || cm->cmsg_level != SOL_SOCKET || cm->cmsg_type != SCM_RIGHTS || cm->cmsg_len != CMSG_LEN(sizeof(int)) ||
+      (msg.msg_flags & MSG_CTRUNC)) {
+    printf("local: no descriptor arrived (control %u, flags %#x)\n", (unsigned)msg.msg_controllen, msg.msg_flags);
+    return 1;
+  }
+  memcpy(&arrived, CMSG_DATA(cm), sizeof(int));
+  int bad = arrived < 0 || arrived == fds[0] || write(fds[1], "pipe", 4) != 4 || read(arrived, text, sizeof text) != 4 ||
+            memcmp(text, "pipe", 4);
+  // The reply the other way, and the end of the connection.
+  bad = bad || write(s, "pong", 4) != 4 || read(c, text, sizeof text) != 4 || memcmp(text, "pong", 4);
+  close(s);
+  p.fd = c;
+  bad = bad || poll(&p, 1, 2000) != 1 || read(c, text, sizeof text) != 0;
+  printf("local stream: %s\n", bad ? "failed" : "ok");
+  close(arrived);
+  close(fds[0]);
+  close(fds[1]);
+  close(c);
+  close(ls);
+  unlink(LOCAL_NAME);
+  return bad;
+}
+
+static int local_datagram(void) {
+  const char* name = "/tmp/idroid-network-test-datagrams.sock";
+  struct sockaddr_un addr;
+  socklen_t size = local_address(&addr, name);
+  unlink(name);
+  int to = socket(AF_UNIX, SOCK_DGRAM, 0), from = socket(AF_UNIX, SOCK_DGRAM, 0);
+  if (to < 0 || from < 0 || bind(to, (struct sockaddr*)&addr, size)) { perror("local datagram"); return 1; }
+  char buf[8];
+  struct pollfd p = {to, POLLIN, 0};
+  int bad = sendto(from, "ping", 4, 0, (struct sockaddr*)&addr, size) != 4 || poll(&p, 1, 2000) != 1 ||
+            recv(to, buf, sizeof buf, 0) != 4 || memcmp(buf, "ping", 4);
+  printf("local datagram: %s\n", bad ? "failed" : "ok");
+  close(to);
+  close(from);
+  unlink(name);
+  return bad;
+}
+
+// The interfaces a device on Wi-Fi shows: the loopback, and en0 (index 4, the one the
+// paths of Network.framework are on) with a link address, up. Its IPv4 address is there
+// when the host has a route out.
+static int interfaces(void) {
+  struct ifaddrs* all = NULL;
+  if (getifaddrs(&all)) { perror("getifaddrs"); return 1; }
+  int lo_link = 0, lo_v4 = 0, en_link = 0, en_v4 = 0;
+  for (struct ifaddrs* a = all; a; a = a->ifa_next) {
+    if (!a->ifa_addr) continue;
+    int lo = !strcmp(a->ifa_name, "lo0"), en = !strcmp(a->ifa_name, "en0"), family = a->ifa_addr->sa_family;
+    if (family == AF_LINK) {
+      struct sockaddr_dl* dl = (struct sockaddr_dl*)a->ifa_addr;
+      if (lo && dl->sdl_index == 1 && (a->ifa_flags & IFF_LOOPBACK)) lo_link = 1;
+      if (en && dl->sdl_index == 4 && dl->sdl_alen == 6 && (a->ifa_flags & IFF_UP) && !(a->ifa_flags & IFF_LOOPBACK)) en_link = 1;
+    } else if (family == AF_INET) {
+      struct sockaddr_in* in = (struct sockaddr_in*)a->ifa_addr;
+      if (lo && in->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && a->ifa_netmask) lo_v4 = 1;
+      if (en && in->sin_addr.s_addr && a->ifa_netmask) en_v4 = 1;
+    }
+  }
+  freeifaddrs(all);
+  char name[IF_NAMESIZE] = "";
+  struct ifreq request;
+  memset(&request, 0, sizeof request);
+  strlcpy(request.ifr_name, "en0", sizeof request.ifr_name);
+  int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  int bad = !lo_link || !lo_v4 || !en_link || if_nametoindex("lo0") != 1 || if_nametoindex("en0") != 4 ||
+            !if_indextoname(4, name) || strcmp(name, "en0") || if_nametoindex("idroid9") != 0 ||
+            ioctl(fd, SIOCGIFFLAGS, &request) || !(request.ifr_flags & IFF_UP);
+  close(fd);
+  if (bad) printf("interfaces: failed (lo0 link %d IPv4 %d, en0 link %d, name \"%s\")\n", lo_link, lo_v4, en_link, name);
+  else printf("interfaces: ok (en0 %s an IPv4 address)\n", en_v4 ? "has" : "has not");
+  return bad;
 }
