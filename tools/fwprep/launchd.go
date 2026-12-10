@@ -272,7 +272,8 @@ var launchdReenabledLabels = []string{
 // Non-default system wallpaper and StandBy (Ambient) Poster extensions removed from
 // launchd.plist's AppExtensions table so PosterBoard does not spawn a burst of unused
 // poster processes during boot. MercuryPosterExtension (active default wallpaper) and
-// LegacyPoster/LoadingPoster/NullPoster fallbacks are preserved.
+// LegacyPoster/LoadingPoster/NullPoster fallbacks are preserved. PhotosPosterProvider comes
+// back once Android's wallpaper waits to be shown, which it draws (ensureOwnJobs).
 var launchdDisabledAppExtensions = []string{
 	"/System/Library/ExtensionKit/Extensions/AmbientPhotoFramePosterProvider.appex",
 	"/System/Library/ExtensionKit/Extensions/AvatarPosterExtension.appex",
@@ -428,6 +429,7 @@ func pruneLaunchdDoc(doc map[string]any) {
 // GuestFiles installs the bundled daemons in /usr/libexec before launchd starts.
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
+const wallpaperJobKey = "/System/Library/LaunchDaemons/dev.idroid.wallpaperd.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
 func installerJob() map[string]any {
@@ -441,9 +443,63 @@ func installerJob() map[string]any {
 	}
 }
 
+// The wallpaper daemon (guest/wallpaper) shows the image the app put at wallpaperImage
+// (app/src/.../Wallpaper.java) as the Home Screen's wallpaper. Not kept alive: it waits for
+// images for as long as iOS runs, and one that ended is not worth a restart every 10 s.
+func wallpaperJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.wallpaperd",
+		"ProgramArguments": []any{"/usr/libexec/idroid-wallpaperd"},
+		"UserName":         "mobile",
+		"RunAtLoad":        true,
+		"ProcessType":      "Background",
+	}
+}
+
+const wallpaperImage = "private/var/mobile/Media/iDroidWallpaper/image.jpg"
+
+// PosterBoard has the Photos poster extension draw a Home Screen image set from outside
+// (PosterBoardServices' posterUpdateHomeScreenPosterWithImageAtURL: names it as the
+// provider), so a root with such an image needs the job pruneLaunchdDoc took out.
+const photosPosterExtension = "/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex"
+
+// restorePhotosPosterExtension puts the Photos poster extension's job back into doc from the
+// firmware's cache (origPath, which pruneLaunchdCache kept) where doc lacks it. It reports
+// whether doc changed: not where a cache was never pruned, or the firmware has no such job.
+func restorePhotosPosterExtension(doc map[string]any, origPath string) (bool, error) {
+	appex, _ := doc["AppExtensions"].(map[string]any)
+	if appex[photosPosterExtension] != nil {
+		return false, nil
+	}
+	raw, err := os.ReadFile(origPath)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read launchd.plist.orig: %w", err)
+	}
+	var orig map[string]any
+	if _, err := plist.Unmarshal(raw, &orig); err != nil {
+		return false, fmt.Errorf("unmarshal launchd.plist.orig: %w", err)
+	}
+	origAppex, _ := orig["AppExtensions"].(map[string]any)
+	job := origAppex[photosPosterExtension]
+	if job == nil {
+		return false, nil
+	}
+	if appex == nil {
+		appex = map[string]any{}
+		doc["AppExtensions"] = appex
+	}
+	appex[photosPosterExtension] = job
+	return true, nil
+}
+
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
 // missing or differ (`fwprep data`, and `fwprep job`, which the app runs before a boot when
-// the cache lacks them: pruneLaunchdCache makes the cache again from the firmware's).
+// the cache lacks them: pruneLaunchdCache makes the cache again from the firmware's). With
+// the wallpaper daemon installed and an image waiting for it, the Photos poster extension's
+// job is there too.
 func ensureOwnJobs(root string) error {
 	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")
 	raw, err := os.ReadFile(cachePath)
@@ -480,6 +536,22 @@ func ensureOwnJobs(root string) error {
 	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
 		delete(lds, dnsJobKey)
 		services[service] = true
+		changed = true
+	}
+	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-wallpaperd"))
+	if err == nil {
+		job := wallpaperJob()
+		changed = changed || !reflect.DeepEqual(lds[wallpaperJobKey], job)
+		lds[wallpaperJobKey] = job
+		if _, err := os.Stat(filepath.Join(root, wallpaperImage)); err == nil {
+			restored, err := restorePhotosPosterExtension(doc, cachePath+".orig")
+			if err != nil {
+				return err
+			}
+			changed = changed || restored
+		}
+	} else if os.IsNotExist(err) && lds[wallpaperJobKey] != nil {
+		delete(lds, wallpaperJobKey)
 		changed = true
 	}
 	if !changed {

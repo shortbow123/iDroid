@@ -21,7 +21,7 @@ import java.util.zip.ZipFile;
  * This project's own files for iOS's side that the package carries as assets and puts into
  * the root at every boot, so that they are always of the package's build: the speaker's
  * driver (guest/audio, scripts/build-audio.sh), which scripts/install-audio.sh puts there
- * from a computer, and the installer and DNS daemons with their launchd jobs.
+ * from a computer, and the installer, DNS and wallpaper daemons with their launchd jobs.
  * The app also installs the managed preference for an 8-bit framebuffer.
  */
 final class GuestFiles {
@@ -98,8 +98,13 @@ final class GuestFiles {
             // A binary plist keeps its strings as they are: the label is in it once the job is.
             byte[] all = readAll(cache);
             String jobs = new String(all, java.nio.charset.StandardCharsets.ISO_8859_1);
+            // The wallpaper daemon's picture, once there, has the Photos poster extension's job
+            // come back (tools/fwprep/launchd.go), which draws it.
+            boolean wallpaper = new File(root, "usr/libexec/idroid-wallpaperd").exists();
             if (jobs.contains("dev.idroid.installd") &&
-                    jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists()) return;
+                    jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists() &&
+                    jobs.contains("dev.idroid.wallpaperd") == wallpaper &&
+                    (!wallpaper || !Wallpaper.image(root).exists() || jobs.contains(Wallpaper.PHOTOS_EXTENSION))) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What idroid-wallpaperd asks of PosterBoard (ikernel reads entitlements from the signature
+     and verifies nothing, so an ad hoc signature carries them). PosterBoardServices' PRSServer
+     checks them: data-store to connect, accessSwitcherConfiguration to read the active poster,
+     mutateSwitcherConfiguration and refreshConfigurations to update one. -->
+<plist version="1.0">
+<dict>
+  <key>platform-application</key><true/>
+  <key>com.apple.private.security.no-sandbox</key><true/>
+  <key>com.apple.posterboardservices.data-store</key><true/>
+  <key>com.apple.posterboardservices.data-store.accessSwitcherConfiguration</key><true/>
+  <key>com.apple.posterboardservices.data-store.mutateSwitcherConfiguration</key><true/>
+  <key>com.apple.posterboardservices.data-store.refreshConfigurations</key><true/>
+</dict>
+</plist>

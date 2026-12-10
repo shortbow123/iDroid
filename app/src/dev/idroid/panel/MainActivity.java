@@ -32,6 +32,7 @@ public final class MainActivity extends Activity {
             return;
         }
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
+        Wallpaper.start(this);  // Android's wallpaper as iOS's, where the settings say so
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen, under the system bars (hidden, onWindowFocusChanged) and around
         // a camera cutout, as the phone's own panel goes around its.
@@ -145,6 +146,7 @@ public final class MainActivity extends Activity {
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {  // (it looks for a running system over the network first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
+            Wallpaper.syncNow(app);  // before the boot too: its job cache is made for a picture that is there
             Kernel.State state = Kernel.boot(app);
             homeReady.start();  // after the boot: a new one has removed what the last said
             if (state == Kernel.State.FAILED)

@@ -2,7 +2,13 @@
 
 package dev.idroid.panel;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -27,9 +33,10 @@ import java.io.InputStream;
 
 /**
  * The app's settings: what the launcher's shortcut opens (a long press on the app's icon,
- * res/xml/shortcuts.xml). Checking for a new version (UpdateCheck), reporting a problem on
- * GitHub with this device's facts filled in, about the app, and the licenses. A task of its
- * own (AndroidManifest.xml), so that opening it leaves iOS's where it is.
+ * res/xml/shortcuts.xml). Checking for a new version (UpdateCheck), Android's wallpaper or a
+ * picture as iOS's (Wallpaper), reporting a problem on GitHub with this device's facts filled
+ * in, about the app, and the licenses. A task of its own (AndroidManifest.xml), so that
+ * opening it leaves iOS's where it is.
  */
 public final class SettingsActivity extends Activity {
     private enum Page { MAIN, ABOUT, LICENSES, TEXT }
@@ -44,7 +51,9 @@ public final class SettingsActivity extends Activity {
     private TextView back, title;
     private LinearLayout body;
     private ScrollView scroll;
-    private TextView updateDetail, logsDetail;
+    private static final int REQUEST_READ = 1, REQUEST_PICTURE = 2;
+
+    private TextView updateDetail, logsDetail, followDetail, pictureDetail;
     private boolean checking, collecting;
 
     @Override
@@ -124,7 +133,7 @@ public final class SettingsActivity extends Activity {
 
     private void render() {
         body.removeAllViews();
-        updateDetail = logsDetail = null;
+        updateDetail = logsDetail = followDetail = pictureDetail = null;
         switch (page) {
             case MAIN: main(); break;
             case ABOUT: about(); break;
@@ -140,6 +149,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout g = group(null);
         updateDetail = row(g, getString(R.string.settings_update), getString(R.string.settings_version, version()), v -> checkUpdate());
         if (checking) updateDetail.setText(R.string.update_checking);
+        if (Kernel.hasFirmware(this) && Wallpaper.supported(this)) wallpaper();
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
@@ -147,6 +157,20 @@ public final class SettingsActivity extends Activity {
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
+    }
+
+    /**
+     * iOS's wallpaper from Android (Wallpaper): Android's own, kept up with, where this Android
+     * lets an app read it, and a picture chosen here.
+     */
+    private void wallpaper() {
+        LinearLayout g = group(getString(R.string.settings_wallpaper));
+        if (Wallpaper.canFollow())
+            followDetail = row(g, getString(R.string.wallpaper_follow),
+                    getString(Wallpaper.follows(this) ? R.string.wallpaper_follow_on : R.string.wallpaper_follow_off),
+                    v -> toggleFollow());
+        pictureDetail = row(g, getString(R.string.wallpaper_picture), getString(R.string.wallpaper_picture_detail), v -> choosePicture());
+        if (!Wallpaper.canFollow()) paragraph(getString(R.string.wallpaper_no_follow));
     }
 
     private void about() {
@@ -254,7 +278,88 @@ public final class SettingsActivity extends Activity {
         });
     }
 
-    /** A new issue on GitHub, its text started with this device's facts. */
+    private void toggleFollow() {
+        if (Wallpaper.follows(this)) {
+            Wallpaper.setFollow(this, false, null);
+            render();
+        } else if (!Wallpaper.mayRead(this)) {
+            requestPermissions(new String[] {Manifest.permission.READ_EXTERNAL_STORAGE}, REQUEST_READ);  // then follow()
+        } else {
+            follow();
+        }
+    }
+
+    private void follow() {
+        Wallpaper.setFollow(this, true, r -> wallpaperDone(true, r));
+        render();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        if (request != REQUEST_READ) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            follow();
+        } else if (followDetail != null) {
+            followDetail.setText(R.string.wallpaper_follow_denied);
+            followDetail.setTextColor(RED);
+        }
+    }
+
+    /** A picture from wherever Android offers them; onActivityResult has it. */
+    private void choosePicture() {
+        Intent pick = new Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(pick, REQUEST_PICTURE);
+        } catch (ActivityNotFoundException e) {
+            wallpaperDone(false, Wallpaper.Result.FAILED);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != REQUEST_PICTURE || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (pictureDetail != null) {
+            pictureDetail.setText(R.string.wallpaper_working);
+            pictureDetail.setTextColor(GREY);
+        }
+        Wallpaper.choose(this, data.getData(), r -> wallpaperDone(false, r));
+    }
+
+    /** What became of Android's wallpaper (`followed`) or of a chosen picture, under its row. */
+    private void wallpaperDone(boolean followed, Wallpaper.Result r) {
+        if (isFinishing() || isDestroyed()) return;
+        if (page == Page.MAIN) render();  // a chosen picture ends the following
+        TextView detail = followed ? followDetail : pictureDetail;
+        if (detail != null) {
+            boolean sent = r == Wallpaper.Result.SENT || r == Wallpaper.Result.RESTART;
+            detail.setText(sent ? R.string.wallpaper_sent : r == Wallpaper.Result.LIVE ? R.string.wallpaper_live
+                    : followed ? R.string.wallpaper_follow_failed : R.string.wallpaper_picture_failed);
+            detail.setTextColor(sent ? GREEN : RED);
+        }
+        if (r == Wallpaper.Result.RESTART) offerRestart();
+    }
+
+    /** The iOS running now was booted without what draws a picture (Wallpaper.Result.RESTART). */
+    private void offerRestart() {
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(R.string.wallpaper_restart_title)
+                .setMessage(R.string.wallpaper_restart_body)
+                .setPositiveButton(R.string.wallpaper_restart_now, (d, w) -> restartIos())
+                .setNegativeButton(R.string.wallpaper_restart_later, null)
+                .show();
+    }
+
+    private void restartIos() {
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            Kernel.shutdown();
+            Kernel.boot(app);
+            // Its panel, which shows the boot from its start (MainActivity.onStart).
+            app.startActivity(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }, "restart").start();
+    }
+
     /** The logs in an archive (LogShare), made on a thread of its own, then the share sheet. */
     private void shareLogs() {
         if (collecting) return;
@@ -286,6 +391,7 @@ public final class SettingsActivity extends Activity {
         }, "logs").start();
     }
 
+    /** A new issue on GitHub, its text started with this device's facts. */
     private void feedback() {
         String issue = getString(R.string.feedback_template, version(), device(this));
         UpdateCheck.open(this, SOURCE + "/issues/new?body=" + Uri.encode(issue));

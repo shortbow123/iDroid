@@ -58,9 +58,9 @@ emulation:
 | Path | Role |
 | --- | --- |
 | `kernel/` | `ikernel` (C++20 static arm64 binary): traps, BSD, Mach/IPC/MIG, VM, IOKit, IOSurface, host links; `kernel/gen/` holds generated tables |
-| `app/` | Android app (`com.kip.idroid`, plain Java + JNI, no Gradle): setup guide, boot, screen/display relay, touch, audio, IPA installer |
+| `app/` | Android app (`com.kip.idroid`, plain Java + JNI, no Gradle): setup guide, boot, screen/display relay, touch, audio, IPA installer, wallpaper |
 | `gpu/` | Hardware rendering: `gpu-host`, patches to `reims-vgpu`/`metal2vulkan`, iOS Metal bundle compat stubs, device records, GPU tests & perf scripts |
-| `guest/` | iDroid code running inside iOS (arm64e, iOS SDK): speaker audio plugin (`guest/audio/`), IPv4 DNS bridge (`guest/dns/`), IPA installer daemon (`guest/installer/`) |
+| `guest/` | iDroid code running inside iOS (arm64e, iOS SDK): speaker audio plugin (`guest/audio/`), IPv4 DNS bridge (`guest/dns/`), IPA installer daemon (`guest/installer/`), wallpaper daemon (`guest/wallpaper/`) |
 | `tools/fwprep/` | Firmware preparation tool (Go + cgo LZFSE), built for both Android and host |
 | `tools/` | `panel.py` (panel/audio client), `display-relay.c`, `gen_logo.py`, `gen_*_names.py` |
 | `fw/` | Firmware analysis (`isa_census.py`) |
@@ -86,6 +86,7 @@ scripts/build-fwprep.sh             # fwprep -> build/{android,host}/fwprep
 scripts/build-audio.sh              # speaker driver -> build/guest-audio
 scripts/build-dns.sh                # DNS bridge for Network.framework -> build/guest-dns
 scripts/build-installer.sh          # IPA installer daemon -> build/guest-installer
+scripts/build-wallpaper.sh          # wallpaper daemon -> build/guest-wallpaper
 scripts/build-apk.sh                # Android APK -> build/apk/idroid.apk
 scripts/build-guest.sh              # tests/guest -> build/guest (needs iOS SDK)
 
