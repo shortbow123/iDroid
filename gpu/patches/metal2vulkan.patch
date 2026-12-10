@@ -1,7 +1,16 @@
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 7b9b1ecea27c79324a0aedf2abc424d2f25a56a2..eda67402fb40876738168c766da2d7fc5852f94b 100644
+index 7b9b1ecea27c79324a0aedf2abc424d2f25a56a2..dfded05ae29a3c1f220650b227b611df5c6a4dcb 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
+@@ -5976,7 +5976,7 @@ cache is answered compile-required on both.
+   `setScissorRects:count:`, 1 to 16 each, recorded with their count (`vkCmdSetViewportWithCount`,
+   `vkCmdSetScissorWithCount`, so no pipeline is made for a count). A vertex function's
+   `[[viewport_array_index]]` selects a viewport per primitive: the translator stores it to
+-  `ViewportIndex` (Floor: `multiViewport`, `shaderOutputViewportIndex`), 0 for an index at or past
++  `ViewportIndex` (Floor: `multiViewport`; Viewport index: `shaderOutputViewportIndex`), 0 for an index at or past
+   the encoder's count, which a draw pushes, as Metal draws it through viewport 0. A draw of any
+   other function draws through viewport 0. Vulkan takes as many scissors as viewports: each
+   viewport's is the rectangle of its index, the one rectangle where one is set, and none past
 @@ -7138,7 +7138,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `VK_KHR_surface` | instance | presenting |
  | `VK_KHR_swapchain` | device | presenting |
@@ -11,6 +20,33 @@ index 7b9b1ecea27c79324a0aedf2abc424d2f25a56a2..eda67402fb40876738168c766da2d7fc
  | `VK_EXT_line_rasterization` | device | lines drawn by Bresenham's rule, through `bresenhamLines` below; every venue's driver lists this name (RADV, ANV, lavapipe, NVIDIA's, KosmicKrisp, and the UHD 630's Windows driver, a Vulkan 1.3 device) |
  | `VK_KHR_shader_maximal_reconvergence` | device, where listed | SIMD groups that reconverge as Metal's do |
  | `VK_KHR_shader_subgroup_uniform_control_flow` | device, where listed | SIMD groups' reconvergence where maximal reconvergence is not offered |
+@@ -7222,7 +7222,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+ | `shaderTessellationAndGeometryPointSize` | `VkPhysicalDeviceFeatures` | a post-tessellation vertex function's `[[point_size]]`; without it the device draws every such point at size 1 |
+ | `shaderOutputLayer` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[render_target_array_index]]`, stored to `Layer` in every pass; every venue's driver reports it (RADV on the 780M, the RX 550 and the RX 7900 XTX, NVIDIA's on the RTX 3090 and RTX 2080, lavapipe, KosmicKrisp on the M3 Max, and the UHD 630's Windows driver, a Vulkan 1.3 device) |
+ | `multiViewport` | `VkPhysicalDeviceFeatures` | several viewports and scissor rectangles (`set_viewports`, `set_scissor_rects`); every venue's driver reports it |
+-| `shaderOutputViewportIndex` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[viewport_array_index]]`, stored to `ViewportIndex`; every venue's driver reports it |
+ | `largePoints` | `VkPhysicalDeviceFeatures` | a draw of points at the `[[point_size]]` its vertex function writes, up to the device's `pointSizeRange`; without it a device draws only points of size 1.0; Vulkan 1.4 and Roadmap 2022 require it |
+ | `dualSrcBlend` | `VkPhysicalDeviceFeatures` | a fragment function's second output for colour attachment 0 (`[[color(0), index(1)]]`) as the blend's second source (`Source1Color`, `Source1Alpha` and their complements) |
+ | `sampleRateShading` | `VkPhysicalDeviceFeatures` | a fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, run once per covered sample as Metal runs it; Vulkan 1.4 requires it |
+@@ -7317,6 +7316,18 @@ state; elsewhere it refuses the state at creation, an `Error::Translation` namin
+ |---|---|---|
+ | `alphaToOne` | `VkPhysicalDeviceFeatures` | a render pipeline's `alphaToOneEnabled`, each sample's alpha 1 after the coverage is taken |
+ 
++### Viewport index
++
++A vertex function's `[[viewport_array_index]]` has one form, its `ViewportIndex` output. Where the
++device reports the feature below, device creation enables it, and the translator builds the
++function; elsewhere it refuses the state at creation, an `Error::Translation` naming
++`ShaderOutputViewportIndex`. Vulkan 1.2 makes the feature optional, and PowerVR's C-Series driver
++(26.1, on Android) does not report it.
++
++| Viewport-index feature | Structure | Used for |
++|---|---|---|
++| `shaderOutputViewportIndex` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[viewport_array_index]]`, stored to `ViewportIndex` |
++
+ ### Quad control
+ 
+ A fragment function whose group operations read, combine or count other lanes has one form: its
 diff --git a/crates/metal2vulkan-runtime/src/blit.rs b/crates/metal2vulkan-runtime/src/blit.rs
 index 7425666788532998c67a50129adf63e250d3d623..c287f94a1d5bbadfa23bb9c7487e2313e0752cd8 100644
 --- a/crates/metal2vulkan-runtime/src/blit.rs
@@ -386,6 +422,91 @@ index 0000000000000000000000000000000000000000..f8ade4557d1f1d95ffbc459c03516329
 +pub(crate) fn guarded<T>(call: impl FnOnce() -> T) -> Result<T, i32> {
 +    Ok(call())
 +}
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 61436ec22b3bc94465caddd4170489a790cd131a..2f2a42367be99952701aa3cde3ab5e299d8cefa4 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -9,7 +9,8 @@ use crate::command::{Building, CommandBuffer, Owed};
+ use crate::counters::{Gauge, Metric};
+ use crate::device::Core;
+ use crate::error::{
+-    ChromaPairsGap, Error, Gap, Limit, PartialThreadgroupsSite, Refusal, StageInKind, TwoPlaneGap,
++    ChromaPairsGap, Error, Gap, Limit, PartialThreadgroupsSite, Refusal, StageInKind,
++    StorageElementCase, TwoPlaneGap,
+ };
+ use crate::fence::Fence;
+ use crate::floor;
+@@ -1309,6 +1310,9 @@ impl ComputeCommandEncoder {
+             // sRGB texture's UNORM twin, which its sRGB variant encodes; with the first's gap,
+             // where the state has no variant.
+             let mut srgb = 0u128;
++            // Those bound to a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin, which its variant
++            // swaps red and blue for (`LoweringInputs::bgra_storage`).
++            let mut bgra = 0u128;
+             let mut first = None;
+             let element = |slot, gap: StorageGap| {
+                 Error::Unsupported(Gap::StorageElement {
+@@ -1324,8 +1328,32 @@ impl ComputeCommandEncoder {
+                 // Its format's own answers, for the writes and reads declared without a format.
+                 let formatless = interface.formatless.contains(&slot);
+                 let unstored = match self.textures.get(slot as usize) {
++                    // A `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin, which the variant reads and
++                    // writes with red and blue exchanged: a read through it is the texture's
++                    // texel too, as the exchange is its own inverse.
++                    // A read through it, where the twin's format does not read without a format,
++                    // is refused as such a read of its own format is.
++                    Some(Some(texture))
++                        if stored && texture.swaps() && read && !texture.swap_reads() =>
++                    {
++                        Some(StorageGap {
++                            pixel_format: texture.descriptor().pixel_format,
++                            case: StorageElementCase::ReadWithoutFormat,
++                            backing: texture.backing(),
++                        })
++                    }
++                    Some(Some(texture)) if stored && texture.swaps() => {
++                        bgra |= 1 << slot;
++                        first = first.or(texture
++                            .storage_gap(access.writes(), read)
++                            .map(|gap| (slot, gap)));
++                        None
++                    }
+                     Some(Some(texture)) if access.writes() && !read && texture.encodes() => {
+-                        srgb |= 1 << slot;
++                        match texture.swaps() {
++                            true => bgra |= 1 << slot,
++                            false => srgb |= 1 << slot,
++                        }
+                         first = first.or(texture.storage_gap(true, false).map(|gap| (slot, gap)));
+                         None
+                     }
+@@ -1361,7 +1389,8 @@ impl ComputeCommandEncoder {
+             self.facts.variant = match (first, words, chroma.any()) {
+                 (None, 0, false) => None,
+                 (first, words, _) => {
+-                    match state.variant(first.map_or(0, |_| srgb), words, chroma) {
++                    let twins = first.map_or([0, 0], |_| [srgb, bgra]);
++                    match state.variant(twins, words, chroma) {
+                         Some(variant) => {
+                             let variant = variant?;
+                             check_alignments(
+@@ -1403,9 +1432,14 @@ impl ComputeCommandEncoder {
+                 }));
+             }
+             // The run of level elements of each texture the kernel writes or reads at a level
+-            // other than the constant 0, which its push names.
++            // other than the constant 0, which its push names: the variant's, where one runs, as
++            // its slots of a `BGRA8Unorm` texture's twin reach the twin through a run.
+             let mut levels = false;
+-            for field in &interface.fields {
++            let variant = self.facts.variant.clone();
++            let fields = variant
++                .as_deref()
++                .map_or(&interface.fields, |v| &v.whole.interface.fields);
++            for field in fields {
+                 match field.value {
+                     FieldValue::TextureLevelBase(slot) => {
+                         if let Some(Some(texture)) = self.textures.get(slot as usize) {
 diff --git a/crates/metal2vulkan-runtime/src/fill.rs b/crates/metal2vulkan-runtime/src/fill.rs
 index 066945f6a9e8d94b8bf63a2e3608f190c9acba74..b2b179eaa2bcff018fbca5111c4e7eb914911353 100644
 --- a/crates/metal2vulkan-runtime/src/fill.rs
@@ -469,7 +590,7 @@ index 066945f6a9e8d94b8bf63a2e3608f190c9acba74..b2b179eaa2bcff018fbca5111c4e7eb9
          if let Some(zeros) = zeros.filter(|_| !copies.is_empty()) {
              device.cmd_copy_buffer(command, zeros, buffer, &copies);
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72db558d955 100644
+index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..e9048b769ffde43dbd8ba653b9dfab722e8e14c4 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -31,10 +31,17 @@ pub const OPTIONAL_INSTANCE_EXTENSIONS: &[&CStr] = &[ash::khr::portability_enume
@@ -528,7 +649,36 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
      (@structure border_swizzle) => {
          "VkPhysicalDeviceBorderColorSwizzleFeaturesEXT"
      };
-@@ -844,6 +867,13 @@ pub(crate) const PIXEL_INTERLOCK: &[Feature] =
+@@ -681,11 +704,9 @@ pub(crate) const REQUIRED: &[Feature] = &[
+     // output (written 0 for an index at or past the pass's length), in every pass. Every venue's
+     // driver reports it.
+     feature!(vulkan12.shader_output_layer => ShaderOutputLayer),
+-    // Several viewports and scissors (`setViewports:count:`), and a vertex function's
+-    // `[[viewport_array_index]]`: one form, its `ViewportIndex` output (written 0 for an index at
+-    // or past the encoder's viewport count). Every venue's driver reports both.
++    // Several viewports and scissors (`setViewports:count:`). A vertex function's
++    // `[[viewport_array_index]]` needs `shaderOutputViewportIndex` too: VIEWPORT_INDEX.
+     feature!(core.multi_viewport => MultiViewport),
+-    feature!(vulkan12.shader_output_viewport_index => ShaderOutputViewportIndex),
+     // A point drawn at the size its vertex function writes, up to the device's `pointSizeRange`:
+     // without it a device draws only points of size 1.0. Vulkan 1.4 and Roadmap 2022 require it
+     // of every device.
+@@ -815,6 +836,14 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
+ /// without it (`Feature::AlphaToOne`). No answer chooses a second form.
+ pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => AlphaToOne)];
+ 
++/// The feature device creation enables where the device reports it, for a vertex function's
++/// `[[viewport_array_index]]`, which the translator builds in one form, its `ViewportIndex` output
++/// (written 0 for an index at or past the encoder's viewport count), and refuses on a device
++/// without it (`Feature::ShaderOutputViewportIndex`). No answer chooses a second form. Optional in
++/// Vulkan 1.2, and not reported by PowerVR's C-Series driver (iDroid).
++pub(crate) const VIEWPORT_INDEX: &[Feature] =
++    &[feature!(vulkan12.shader_output_viewport_index => ShaderOutputViewportIndex)];
++
+ /// The feature of `VK_KHR_shader_quad_control` (one of [`OPTIONAL_EXTENSIONS`]), which device
+ /// creation enables where the device lists the extension and reports it: a fragment function whose
+ /// group operations read, combine or count other lanes runs its quads whole
+@@ -844,6 +873,13 @@ pub(crate) const PIXEL_INTERLOCK: &[Feature] =
  pub(crate) const BARYCENTRICS: &[Feature] =
      &[feature!(barycentric.fragment_shader_barycentric => FragmentShaderBarycentric)];
  
@@ -542,7 +692,15 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
  /// The features of `VK_EXT_border_color_swizzle` ([`BORDER_SWIZZLE_EXTENSIONS`]): enabled together
  /// where the device lists the extensions and reports `borderColorSwizzleFromImage` (Vulkan requires
  /// `borderColorSwizzle` of a device that lists it), and neither otherwise. No answer chooses a
-@@ -1067,9 +1097,6 @@ pub enum Missing {
+@@ -930,6 +966,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+     MIN_LOD_CLAMPS,
+     FILL_MODES,
+     ALPHA_TO_ONE,
++    VIEWPORT_INDEX,
+     QUAD_CONTROL,
+     PIXEL_INTERLOCK,
+     BARYCENTRICS,
+@@ -1067,9 +1104,6 @@ pub enum Missing {
          /// lists: Vulkan answers which types a buffer can use only for a created device.
          offered: String,
      },
@@ -552,7 +710,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
      /// The layout of one of the runtime's descriptor sets, `set` 0 (empty) or 1 (the texture and
      /// sampler arrays), which `vkGetDescriptorSetLayoutSupport` reports unsupported. Vulkan
      /// answers it only for a created device, so `Device::new` asks it, and
-@@ -1102,7 +1129,6 @@ impl fmt::Display for Missing {
+@@ -1102,7 +1136,6 @@ impl fmt::Display for Missing {
                  f,
                  "a memory type with {flags} for buffers (the device offers buffers: {offered})"
              ),
@@ -560,7 +718,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
              Missing::SetLayout { set } => write!(
                  f,
                  "support for descriptor set {set}'s layout (vkGetDescriptorSetLayoutSupport)"
-@@ -1147,6 +1173,10 @@ impl std::error::Error for BelowFloor {}
+@@ -1147,6 +1180,10 @@ impl std::error::Error for BelowFloor {}
  /// `Debug` prints the answers, the extensions and the queue family, and leaves out the feature
  /// structures and the memory properties.
  pub struct Capabilities {
@@ -571,7 +729,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
      /// `shaderFloat16`: `half` arithmetic in 16 bits.
      pub float16: bool,
      /// `shaderStorageImageReadWithoutFormat`: storage-image reads without a declared format, on
-@@ -1180,6 +1210,12 @@ pub struct Capabilities {
+@@ -1180,6 +1217,12 @@ pub struct Capabilities {
      /// whose functions can read a texture take. Where it does not hold, a draw reads through a
      /// copy of the image, and every pass renders through a render pass object.
      pub feedback_loop: bool,
@@ -584,7 +742,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
      /// The features device creation enables: every one the floor requires, each of the optional,
      /// step-rate, min-LOD, fill-mode, alpha-to-one, quad-control, pixel-interlock, linear-attachment
      /// and fault-report ones the device reports, the attachment-read ones where
-@@ -1337,6 +1373,7 @@ unsafe fn query(
+@@ -1337,6 +1380,7 @@ unsafe fn query(
          let feedback_loop_listed = listed(ash::ext::attachment_feedback_loop_layout::NAME);
          let divisor_listed = listed(ash::khr::vertex_attribute_divisor::NAME)
              || listed(ash::ext::vertex_attribute_divisor::NAME);
@@ -592,7 +750,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
          let border_swizzle_listed = listed(ash::ext::border_color_swizzle::NAME);
          let linear_attachment_listed = listed(ash::nv::linear_color_attachment::NAME);
          let fault_listed = listed(ash::ext::device_fault::NAME);
-@@ -1361,6 +1398,7 @@ unsafe fn query(
+@@ -1361,6 +1405,7 @@ unsafe fn query(
              portability,
              feedback_loop,
              divisor,
@@ -600,7 +758,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
              border_swizzle,
              linear_attachment,
              fault,
-@@ -1403,6 +1441,9 @@ unsafe fn query(
+@@ -1403,6 +1448,9 @@ unsafe fn query(
          if divisor_listed {
              features = features.push_next(&mut *divisor);
          }
@@ -610,7 +768,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
          if border_swizzle_listed {
              features = features.push_next(&mut *border_swizzle);
          }
-@@ -1447,6 +1488,7 @@ unsafe fn query(
+@@ -1447,6 +1495,7 @@ unsafe fn query(
          portability.p_next = std::ptr::null_mut();
          feedback_loop.p_next = std::ptr::null_mut();
          divisor.p_next = std::ptr::null_mut();
@@ -618,7 +776,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
          border_swizzle.p_next = std::ptr::null_mut();
          linear_attachment.p_next = std::ptr::null_mut();
          fault.p_next = std::ptr::null_mut();
-@@ -1533,11 +1575,13 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1533,11 +1582,13 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
      if let Err(lacking) = choose(&device.memory, u32::MAX) {
          missing.extend(lacking);
      }
@@ -637,7 +795,15 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
      let Some((queue_family, _)) = family.filter(|_| missing.is_empty()) else {
          return Err(BelowFloor { missing });
      };
-@@ -1563,6 +1607,13 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1546,6 +1597,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+         .chain(MIN_LOD_CLAMPS)
+         .chain(FILL_MODES)
+         .chain(ALPHA_TO_ONE)
++        .chain(VIEWPORT_INDEX)
+         .chain(QUAD_CONTROL)
+         .chain(PIXEL_INTERLOCK)
+     {
+@@ -1563,6 +1615,13 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
              *(feature.field)(&mut features) = vk::TRUE;
          }
      }
@@ -651,7 +817,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
      let border_swizzle = BORDER_SWIZZLE_EXTENSIONS.iter().all(|&name| listed(name))
          && (BORDER_SWIZZLE.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
      if border_swizzle {
-@@ -1621,6 +1672,8 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1621,6 +1680,8 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
          texel_offset_operand: features.maintenance8.maintenance8 == vk::TRUE,
          attachment_reads,
          feedback_loop,
@@ -660,7 +826,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
          features,
          extensions: DEVICE_EXTENSIONS
              .iter()
-@@ -1629,7 +1682,9 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1629,7 +1690,9 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
                      .iter()
                      .filter(|&&extension| listed(extension)),
              )
@@ -670,7 +836,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
              .chain(BORDER_SWIZZLE_EXTENSIONS.iter().filter(|_| border_swizzle))
              .chain(BARYCENTRIC_EXTENSIONS.iter().filter(|_| barycentric))
              .chain(
-@@ -1921,16 +1976,3 @@ pub(crate) fn vulkan_name(member: &str) -> String {
+@@ -1921,16 +1984,3 @@ pub(crate) fn vulkan_name(member: &str) -> String {
      }
      name
  }
@@ -687,6 +853,21 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..c36f18bec5cc86a4968910a39576f72d
 -        _ => "an unnamed time domain",
 -    }
 -}
+diff --git a/crates/metal2vulkan-runtime/src/kernel_map.rs b/crates/metal2vulkan-runtime/src/kernel_map.rs
+index 7a073d61c95272f6c3787bd44a44a9aa1e9be12c..38db6ae7ab020f75c97818b5ebdec008eef0beb6 100644
+--- a/crates/metal2vulkan-runtime/src/kernel_map.rs
++++ b/crates/metal2vulkan-runtime/src/kernel_map.rs
+@@ -34,7 +34,9 @@ pub(crate) const KERNEL_ENTRIES: usize = 1024;
+ /// the buffer slots bound at a multiple of 4 below their argument's alignment, bit `i` the vertex
+ /// function's slot `i` and bit `32 + i` the fragment function's, and the texture slots that hold
+ /// an 8-bit sRGB texture's UNORM twin, bit `i` of `srgb`'s first the vertex function's slot `i`
+-/// and of its second the fragment function's (`RenderPipelineState::for_draws`); and for either
++/// and of its second the fragment function's (`RenderPipelineState::for_draws`); for a compute
++/// state's, its first the kernel's slots of an 8-bit sRGB twin and its second those of a
++/// `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin (`LoweringInputs::bgra_storage`); and for either
+ /// state's content for a 4:2:2 texture, where its draws or dispatches read one ([`Chroma`]).
+ /// Each is 0 for every other content.
+ #[derive(Clone, PartialEq, Eq, Hash)]
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
 index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..cc2e03c2d1bd84b81f4189fa952cc326f228bd33 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
@@ -753,10 +934,47 @@ index 45de8de36205079ee291d19411ce04e9ca03bf13..1520ed1f2a9259a9bb05008b6b0bf6e3
          vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => vk::ImageLayout::ATTACHMENT_OPTIMAL,
          home => home,
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index 501fde870372321329312c40629048a296b9b5f9..4fb4d3c6ccb331f61b6eeb84f18b4cc474976339 100644
+index 501fde870372321329312c40629048a296b9b5f9..79ab7e560b69b5b8d8d4035795be51a29a9e794c 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -1781,10 +1781,23 @@ pub(crate) fn made_through_cache(
+@@ -1241,7 +1241,11 @@ impl crate::Device {
+         let compiled = match core.kernels.find(&key) {
+             Some(compiled) => compiled,
+             None => {
+-                let compiled = Arc::new(Compiled::of(core, descriptor, (0, 0, Chroma::default()))?);
++                let compiled = Arc::new(Compiled::of(
++                    core,
++                    descriptor,
++                    ([0, 0], 0, Chroma::default()),
++                )?);
+                 core.kernels.keep(key.clone(), compiled, &core.counters)
+             }
+         };
+@@ -1285,7 +1289,7 @@ impl Compiled {
+     fn of(
+         core: &Arc<Core>,
+         descriptor: &ComputePipelineDescriptor,
+-        (srgb, words, chroma): (u128, u32, Chroma),
++        ([srgb, bgra], words, chroma): ([u128; 2], u32, Chroma),
+     ) -> Result<Compiled, Error> {
+         let core = Arc::clone(core);
+         let budget = Budget::standard();
+@@ -1310,6 +1314,14 @@ impl Compiled {
+                         index,
+                     })
+                     .collect();
++                inputs.bgra_storage = (0..TEXTURE_SLOTS)
++                    .filter(|&index| bgra >> index & 1 == 1)
++                    .map(|index| SlotRef {
++                        stage: Stage::Kernel,
++                        class: SlotClass::Texture,
++                        index,
++                    })
++                    .collect();
+                 inputs.word_bound_buffers = (0..BUFFER_SLOTS)
+                     .filter(|&index| words >> index & 1 == 1)
+                     .map(|index| SlotRef {
+@@ -1781,10 +1793,23 @@ pub(crate) fn made_through_cache(
  ) -> Result<vk::Pipeline, Error> {
      let creation = cache::creation(core);
      let began = host_time();
@@ -781,6 +999,32 @@ index 501fde870372321329312c40629048a296b9b5f9..4fb4d3c6ccb331f61b6eeb84f18b4cc4
      let pipeline = made.map_err(|(_, result)| Error::Vulkan { call, result })?[0];
      core.counters.count(Metric::PipelinesCreated);
      core.counters.rise(Gauge::Pipelines);
+@@ -2700,14 +2725,14 @@ impl PipelineInner {
+     /// not.
+     pub(crate) fn variant(
+         &self,
+-        srgb: u128,
++        twins: [u128; 2],
+         words: u32,
+         chroma: Chroma,
+     ) -> Option<Result<Arc<Compiled>, Error>> {
+         let core = self.core();
+         let (descriptor, key) = self.source.as_ref()?;
+         let key = KernelKey {
+-            srgb: [srgb, 0],
++            srgb: twins,
+             words: u64::from(words),
+             chroma,
+             ..key.clone()
+@@ -2723,7 +2748,7 @@ impl PipelineInner {
+             core.counters.count(Metric::TwoPlaneContents);
+         }
+         let made =
+-            Compiled::of(core, descriptor, (srgb, words, chroma)).and_then(
++            Compiled::of(core, descriptor, (twins, words, chroma)).and_then(
+                 |compiled| match covers(&self.compiled.whole.interface, &compiled.whole.interface) {
+                     true => Ok(core.kernels.keep(key, Arc::new(compiled), &core.counters)),
+                     false => Err(gap(KernelInputKind::ConstexprSampler)),
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
 index 63b1cdd6a74d4c71449f439f00995abbffec951f..8ef05bc36fc3c0fa0e9238319f71f5a9a8150bf5 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
@@ -990,9 +1234,18 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..8ef05bc36fc3c0fa0e9238319f71f5a9
          module,
          entry,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 61b0456130da71e8dff08825e847f6be9ac3fb5e..db495cd17643488cd47cb8fa5bdf7adb8acf8b66 100644
+index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a3fcc301c1741009825b0755f92db0cb79652b76 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1452,7 +1452,7 @@ impl RenderCommandEncoder {
+             let encodes = lowered[table]
+                 && access.writes()
+                 && !draws.storage_reads.contains(&(table, slot))
+-                && (self.tables[table].texture(slot)).is_some_and(|t| t.encodes());
++                && (self.tables[table].texture(slot)).is_some_and(|t| t.encodes() && !t.swaps());
+             if encodes {
+                 srgb[table] |= 1 << slot;
+             }
 @@ -2528,10 +2528,10 @@ impl RenderCommandEncoder {
              .expect("an encoder holds its command buffer's recording until it ends");
          if self.inputs.is_none() {
@@ -1336,7 +1589,7 @@ index 66108619bb8535f99482214ce4087aab59bd03ca..4e6038dd23655a1837c1c361910655fb
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 945e7bf920e5e959858539e5310fac73acf213fc..e4b2e00dd6c2f82ce3ad392c825b02bdefacc104 100644
+index 945e7bf920e5e959858539e5310fac73acf213fc..9e2faf37dbfe94e100b452b47f31db771e46ad6f 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -8,11 +8,11 @@ use crate::floor::{
@@ -1356,7 +1609,27 @@ index 945e7bf920e5e959858539e5310fac73acf213fc..e4b2e00dd6c2f82ce3ad392c825b02bd
  };
  use ash::vk;
  use std::collections::BTreeSet;
-@@ -1311,7 +1311,6 @@ fn every_missing_item_is_named_at_once() {
+@@ -484,7 +484,7 @@ fn each_missing_feature_is_named() {
+     const CORE: &str = "VkPhysicalDeviceFeatures";
+     const ROBUSTNESS2: &str = "VkPhysicalDeviceRobustness2FeaturesEXT";
+     type Clear = fn(&mut Features);
+-    let cases: [(Clear, Missing); 67] = [
++    let cases: [(Clear, Missing); 66] = [
+         (
+             |f| f.vulkan12.buffer_device_address = vk::FALSE,
+             feature(V12, "bufferDeviceAddress"),
+@@ -762,10 +762,6 @@ fn each_missing_feature_is_named() {
+             |f| f.core.multi_viewport = vk::FALSE,
+             feature(CORE, "multiViewport"),
+         ),
+-        (
+-            |f| f.vulkan12.shader_output_viewport_index = vk::FALSE,
+-            feature(V12, "shaderOutputViewportIndex"),
+-        ),
+         (
+             |f| f.core.large_points = vk::FALSE,
+             feature(CORE, "largePoints"),
+@@ -1311,7 +1307,6 @@ fn every_missing_item_is_named_at_once() {
          [
              Missing::Extension(ash::khr::swapchain::NAME),
              Missing::Extension(ash::ext::robustness2::NAME),
@@ -1364,7 +1637,7 @@ index 945e7bf920e5e959858539e5310fac73acf213fc..e4b2e00dd6c2f82ce3ad392c825b02bd
              Missing::Extension(ash::ext::line_rasterization::NAME),
              feature("VkPhysicalDeviceFeatures", "shaderInt64"),
              feature("VkPhysicalDeviceVulkan13Features", "dynamicRendering"),
-@@ -1334,7 +1333,7 @@ fn every_missing_item_is_named_at_once() {
+@@ -1334,7 +1329,7 @@ fn every_missing_item_is_named_at_once() {
      assert_eq!(
          below.to_string(),
          "the device is below the runtime's floor: it lacks VK_KHR_swapchain; \
@@ -1373,7 +1646,30 @@ index 945e7bf920e5e959858539e5310fac73acf213fc..e4b2e00dd6c2f82ce3ad392c825b02bd
           maxColorAttachments 4, below 8; a queue family with graphics and compute; a memory \
           type with VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | \
           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT for buffers (the device offers buffers: type 0 \
-@@ -2153,6 +2152,11 @@ fn the_readme_states_the_floor() {
+@@ -1608,6 +1603,22 @@ fn the_fill_mode_feature_is_enabled_where_reported() {
+         .contains(&VkFeature::FillModeNonSolid));
+ }
+ 
++/// A device without `shaderOutputViewportIndex` is above the floor, and neither it nor the
++/// translator's description is given the feature, so the translator refuses a vertex function's
++/// `[[viewport_array_index]]` there (`Feature::ShaderOutputViewportIndex`).
++#[test]
++fn a_device_without_the_viewport_index_output_meets_the_floor() {
++    use crate::floor::shader_enables;
++    use metal2vulkan::device::VkFeature;
++    let mut device = at_the_floor();
++    device.features.vulkan12.shader_output_viewport_index = vk::FALSE;
++    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
++    assert_eq!(capabilities.features.vulkan12.shader_output_viewport_index, vk::FALSE);
++    assert!(!shader_enables(&capabilities)
++        .features
++        .contains(&VkFeature::ShaderOutputViewportIndex));
++}
++
+ /// A device without `alphaToOne` is above the floor, and neither it nor the translator's
+ /// description is given the feature, so the translator refuses `alphaToOneEnabled` there
+ /// (`Feature::AlphaToOne`); a device that reports it is given it, and the translator sees it.
+@@ -2153,6 +2164,11 @@ fn the_readme_states_the_floor() {
                  .map(|name| (name, "instance, where offered")),
          )
          .chain(DEVICE_EXTENSIONS.iter().map(|name| (name, "device")))
@@ -1385,7 +1681,7 @@ index 945e7bf920e5e959858539e5310fac73acf213fc..e4b2e00dd6c2f82ce3ad392c825b02bd
          .chain(
              OPTIONAL_EXTENSIONS
                  .iter()
-@@ -2643,29 +2647,27 @@ fn a_device_with_no_cached_coherent_type_opens_where_the_floor_chooses_its_types
+@@ -2643,29 +2659,27 @@ fn a_device_with_no_cached_coherent_type_opens_where_the_floor_chooses_its_types
      });
  }
  
@@ -1527,10 +1823,93 @@ index ac68cedef78b5f742e736ac7cd9c45f142593259..358c9a4514eb839ebf90c32297a83b20
  fn second_planes_are_colours_past_metal_s() {
      let ([colors, _, depth_stencil], _) =
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d7075cab49a 100644
+index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..168accb34284ad2a4a3593d30a5dc7f2c53402f3 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -2798,6 +2798,11 @@ struct Plan {
+@@ -1701,8 +1701,12 @@ impl Device {
+             for width in WIDTHS {
+                 let mut d = TextureDescriptor::new(TextureType::Type2D, pixel_format, width, 3);
+                 d.usage = usage;
+-                let (shape, plan) = match self.prepare(&d) {
+-                    Ok((shape, plan, _)) => (shape, plan),
++                // Planned as a texture over a buffer is (`over_plan`): without the twin.
++                let planned = own_checks(&d).and_then(|(shape, usage)| {
++                    Ok((shape, plan_with(self.core(), &d, usage, &shape, false)?))
++                });
++                let (shape, plan) = match planned {
++                    Ok((shape, plan)) => (shape, plan),
+                     Err(error) if usage == read => return Err(error),
+                     Err(_) => break,
+                 };
+@@ -1729,7 +1733,8 @@ impl Device {
+     /// where it makes none.
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     pub(crate) fn linear_memory_alignment(&self, d: &TextureDescriptor) -> Option<u64> {
+-        let (shape, plan, _) = self.prepare(d).ok()?;
++        let (shape, usage) = own_checks(d).ok()?;
++        let plan = plan_with(self.core(), d, usage, &shape, false).ok()?;
+         linear_layout(self.core(), d, &shape, &plan).map(|(_, _, align)| align)
+     }
+ 
+@@ -1737,7 +1742,8 @@ impl Device {
+     /// advertises for its subresource (`VkSubresourceLayout::size`), `None` where it makes none.
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     pub(crate) fn linear_subresource_size(&self, d: &TextureDescriptor) -> Option<u64> {
+-        let (shape, plan, _) = self.prepare(d).ok()?;
++        let (shape, usage) = own_checks(d).ok()?;
++        let plan = plan_with(self.core(), d, usage, &shape, false).ok()?;
+         linear_layout(self.core(), d, &shape, &plan).map(|(_, size, _)| size)
+     }
+ 
+@@ -2064,7 +2070,11 @@ impl Device {
+                         &core.device,
+                         &core.counters,
+                         index,
+-                        (sampled, storage, None),
++                        (
++                            sampled,
++                            own_storage(d.pixel_format, plan.twin, storage),
++                            None,
++                        ),
+                         None,
+                     )
+                 }?;
+@@ -2119,8 +2129,9 @@ impl Device {
+         offset: u64,
+         bytes_per_row: u64,
+     ) -> Result<Option<OverCause>, Error> {
+-        let (shape, mut plan, usage) = self.prepare(d)?;
++        let (shape, plan, usage) = self.prepare(d)?;
+         let core = self.core();
++        let mut plan = over_plan(core, d, usage, &shape, plan)?;
+         let laid = match check_over(core, d, &shape, &mut plan, buffer, offset, bytes_per_row)? {
+             Ok(laid) => laid,
+             Err(cause) => return Ok(Some(cause)),
+@@ -2174,6 +2185,10 @@ impl Device {
+     ) -> Result<Texture, Error> {
+         let d = *descriptor;
+         let (shape, mut plan, usage) = self.prepare(&d)?;
++        // Over a buffer, a `BGRA8Unorm` texture is planned without its twin (`over_plan`).
++        if let Source::Over(..) = source {
++            plan = over_plan(self.core(), &d, usage, &shape, plan)?;
++        }
+         let index = match reach {
+             Reach::Index(index) if reached(d.pixel_format, usage) != index.is_some() => {
+                 return Err(Error::Refused(Refusal::TextureIndex { index }));
+@@ -2538,7 +2553,11 @@ impl Device {
+                         &core.device,
+                         &core.counters,
+                         index,
+-                        (element, storage, plane),
++                        (
++                            element,
++                            own_storage(d.pixel_format, plan.twin, storage),
++                            plane,
++                        ),
+                         looped,
+                     )
+                 }?;
+@@ -2798,6 +2817,11 @@ struct Plan {
      /// query makes the plane with the sampled and feedback usages at the texture's extent
      /// ([`planned`]).
      plane_loop: bool,
@@ -1542,7 +1921,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d70
  }
  
  impl Plan {
-@@ -2880,6 +2885,8 @@ impl Plan {
+@@ -2880,6 +2904,8 @@ impl Plan {
              linear_resolves: false,
              linear_loop: false,
              linear_inputs: false,
@@ -1551,7 +1930,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d70
              view_formats: self.view_formats.clone(),
              ..*self
          }
-@@ -2896,6 +2903,8 @@ impl Plan {
+@@ -2896,6 +2922,8 @@ impl Plan {
              linear_resolves: false,
              linear_loop: false,
              linear_inputs: false,
@@ -1560,7 +1939,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d70
              ..self.unextended()
          }
      }
-@@ -2912,6 +2921,7 @@ impl Plan {
+@@ -2912,6 +2940,7 @@ impl Plan {
      fn second_plane(&self, format: vk::Format, components: vk::ComponentMapping) -> Plan {
          let render = self.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT);
          let looped = render && self.plane_loop;
@@ -1568,7 +1947,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d70
          let sampled = self.read || looped;
          let mut usage = vk::ImageUsageFlags::TRANSFER_DST;
          if sampled {
-@@ -2923,6 +2933,9 @@ impl Plan {
+@@ -2923,6 +2952,9 @@ impl Plan {
          if looped {
              usage |= vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT;
          }
@@ -1578,7 +1957,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d70
          Plan {
              format,
              usage,
-@@ -2931,10 +2944,11 @@ impl Plan {
+@@ -2931,10 +2963,11 @@ impl Plan {
              storage: false,
              twin: None,
              storage_reads: false,
@@ -1594,7 +1973,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d70
              },
              extended: false,
              attachment_word: None,
-@@ -2949,6 +2963,8 @@ impl Plan {
+@@ -2949,6 +2982,8 @@ impl Plan {
              linear_resolves: false,
              linear_loop: false,
              linear_inputs: false,
@@ -1603,7 +1982,80 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d70
              ..*self
          }
      }
-@@ -3882,6 +3898,23 @@ fn planned(
+@@ -3678,10 +3713,23 @@ fn plan(
+     usage: TextureUsage,
+     shape: &Shape,
+ ) -> Result<Plan, Error> {
+-    match planned(core, d, usage, shape, true) {
++    plan_with(core, d, usage, shape, true)
++}
++
++/// [`plan`]'s plan, where `bgra` lets a `BGRA8Unorm` texture take its `R8G8B8A8_UNORM` twin
++/// ([`bgra_twin`]): listed in its extended attempt, and its storage view's format. Without it the
++/// plan is the one a device with no such twin makes.
++fn plan_with(
++    core: &Core,
++    d: &TextureDescriptor,
++    usage: TextureUsage,
++    shape: &Shape,
++    bgra: bool,
++) -> Result<Plan, Error> {
++    match planned(core, d, usage, shape, true, bgra) {
+         Ok(plan) if !plan.extended => Ok(plan),
+         extended => {
+-            let plain = planned(core, d, usage, shape, false)?;
++            let plain = planned(core, d, usage, shape, false, bgra)?;
+             Ok(match extended {
+                 Ok(extended) if extended.keeps(&plain) => extended,
+                 _ => plain,
+@@ -3697,6 +3745,7 @@ fn planned(
+     usage: TextureUsage,
+     shape: &Shape,
+     extend: bool,
++    bgra: bool,
+ ) -> Result<Plan, Error> {
+     let mut plan = form(core, d, usage)?;
+     let pf = d.pixel_format;
+@@ -3717,7 +3766,24 @@ fn planned(
+         return Err(gap(TextureFormatCause::SecondPlane));
+     }
+     let profile = core.translator.profile();
+-    let (mut view_formats, stored) = view_formats(profile, pf, usage, &plan);
++    let (mut view_formats, mut stored) = view_formats(profile, pf, usage, &plan);
++    // A `BGRA8Unorm` texture shaders write, on a device that stores no `B8G8R8A8_UNORM`, lists its
++    // `R8G8B8A8_UNORM` twin ([`bgra_twin`]), whose views its slots' runs hold: in the extended
++    // attempt alone, so that the plain one, where the device refuses the extended image, lists
++    // what it listed without the twin and makes the texture as before.
++    let written = usage.contains(TextureUsage::SHADER_WRITE) && !multisampled(d.texture_type);
++    if let Some(twin) = (bgra && extend && written && !plan.storage)
++        .then(|| bgra_twin(profile, pf, usage))
++        .flatten()
++    {
++        if view_formats.is_empty() {
++            view_formats.push(plan.format);
++        }
++        if !view_formats.contains(&twin) {
++            view_formats.push(twin);
++        }
++        stored = true;
++    }
+     // A texture that renders through its word is an image of the word's format that lists its
+     // own (`Plan::attachment_word`).
+     if let Some(word) = plan.attachment_word {
+@@ -3737,7 +3803,11 @@ fn planned(
+         && !multisampled(d.texture_type);
+     if plan.extended {
+         plan.usage |= vk::ImageUsageFlags::STORAGE;
+-        plan.twin = srgb_twin(profile, pf, usage).filter(|twin| plan.view_formats.contains(twin));
++        // Without `bgra`, a `BGRA8Unorm` texture takes no twin even where `PixelFormatView`
++        // already lists `R8G8B8A8_UNORM`.
++        plan.twin = (storage_twin(profile, pf, usage))
++            .filter(|_| bgra || pf != PixelFormat::BGRA8Unorm)
++            .filter(|twin| plan.view_formats.contains(twin));
+     }
+     // A square 2D array of six slices or more is made cube-compatible where the device's image
+     // format query takes the flag (`Plan::cube`).
+@@ -3882,6 +3952,23 @@ fn planned(
              plan.plane_loop = fits(&core.image_format_properties(&info));
          }
      }
@@ -1627,7 +2079,93 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d70
      if !plan.read && !attachment_reads {
          plan.sampled = None;
      }
-@@ -4171,6 +4204,7 @@ fn form(core: &Core, d: &TextureDescriptor, usage: TextureUsage) -> Result<Plan,
+@@ -3974,6 +4061,85 @@ fn srgb_twin(
+     stores(profile, &mapping).then(|| mapping.format.into())
+ }
+ 
++/// The format of the storage view of a `BGRA8Unorm` texture of `usage` made for shader writes on a
++/// device that stores no `B8G8R8A8_UNORM` ([`stores`]; PowerVR's C-Series driver lists no
++/// `STORAGE_IMAGE` for it, which Vulkan does not require) and stores `R8G8B8A8_UNORM`: that one,
++/// of the same size class. A function reads and writes it with red and blue exchanged
++/// (`LoweringInputs::bgra_storage`, `StorageImageClass::SwizzleBgra`).
++///
++/// Only a kernel's direct slot reaches the twin, through the texture's run of level elements
++/// ([`TextureObject::hold_levels`]), which no resource ID reaches: the texture's own storage
++/// element stays null ([`own_storage`]), so an argument buffer or a resource ID finds it as it
++/// does where the device has no twin.
++fn bgra_twin(
++    profile: &metal2vulkan::device::DeviceProfile,
++    pf: PixelFormat,
++    usage: TextureUsage,
++) -> Option<vk::Format> {
++    if pf != PixelFormat::BGRA8Unorm {
++        return None;
++    }
++    let own = formats::vk_format(pf, &formats::texture_usages(pf, usage), profile).ok()?;
++    if stores(profile, &own) {
++        return None;
++    }
++    let rgba = PixelFormat::RGBA8Unorm;
++    let mapping = formats::vk_format(rgba, &formats::texture_usages(rgba, usage), profile).ok()?;
++    stores(profile, &mapping).then(|| mapping.format.into())
++}
++
++/// The plan of a texture of `d` over a buffer: `plan` but, where it lists a `BGRA8Unorm`
++/// texture's `R8G8B8A8_UNORM` twin, the plan without it. The twin's optimal storage would keep
++/// the texture from lying in place in the buffer's bytes, where its linear image does without it
++/// (`check_over`), so such a texture is made as where the device has no twin: with no storage
++/// element.
++fn over_plan(
++    core: &Core,
++    d: &TextureDescriptor,
++    usage: TextureUsage,
++    shape: &Shape,
++    plan: Plan,
++) -> Result<Plan, Error> {
++    match plan.twin.is_some() && d.pixel_format == PixelFormat::BGRA8Unorm {
++        true => plan_with(core, d, usage, shape, false),
++        false => Ok(plan),
++    }
++}
++
++/// The storage view a texture of `pf` publishes at its own index of the storage-texture array:
++/// `storage`, but none for a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin (`twin`, [`bgra_twin`]),
++/// whose view only the slots of a kernel's variant reach, through a run of level elements.
++fn own_storage(
++    pf: PixelFormat,
++    twin: Option<vk::Format>,
++    storage: Option<vk::ImageView>,
++) -> Option<vk::ImageView> {
++    storage.filter(|_| !(pf == PixelFormat::BGRA8Unorm && twin.is_some()))
++}
++
++/// Whether the `R8G8B8A8_UNORM` twin of a `BGRA8Unorm` texture of `usage` ([`bgra_twin`]) reads
++/// without a format: its `VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT`, as the texture's
++/// own `storage_reads` is for its own format. A kernel's read through the twin is declared without
++/// a format (`StorageImageClass::SwizzleBgra`), outside Vulkan's valid usage on a format without
++/// the bit (`VUID-vkCmdDispatch-OpTypeImage-07028`).
++fn bgra_twin_reads(profile: &metal2vulkan::device::DeviceProfile, usage: TextureUsage) -> bool {
++    let rgba = PixelFormat::RGBA8Unorm;
++    formats::vk_format(rgba, &formats::texture_usages(rgba, usage), profile).is_ok_and(|mapping| {
++        profile.supports_format(mapping.format, FormatUsage::StorageImageReadWithoutFormat)
++    })
++}
++
++/// The format of the storage view of a texture of `pf` and `usage` made for shader writes whose own
++/// format has none: an 8-bit sRGB texture's UNORM twin ([`srgb_twin`]), or a `BGRA8Unorm`
++/// texture's `R8G8B8A8_UNORM` one ([`bgra_twin`]).
++fn storage_twin(
++    profile: &metal2vulkan::device::DeviceProfile,
++    pf: PixelFormat,
++    usage: TextureUsage,
++) -> Option<vk::Format> {
++    srgb_twin(profile, pf, usage).or_else(|| bgra_twin(profile, pf, usage))
++}
++
+ /// Whether textures of `texture_type` are multisampled, which Metal's shaders only read (the
+ /// Metal Shading Language: "Multisampled textures only support the read attribute"). Such a
+ /// texture has no storage view, so its image takes no storage usage, whose sample counts are the
+@@ -4171,6 +4337,7 @@ fn form(core: &Core, d: &TextureDescriptor, usage: TextureUsage) -> Result<Plan,
          linear_loop: false,
          linear_inputs: false,
          plane_loop: false,
@@ -1635,6 +2173,179 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..ac63587694c0d5c8563e12743dbf4d70
      })
  }
  
+@@ -6070,9 +6237,15 @@ impl Texture {
+         // and takes the storage usage (`Plan`'s `twin`).
+         let profile = inner.core.translator.profile();
+         let written = usage.contains(TextureUsage::SHADER_WRITE) && !multisampled(d.texture_type);
++        // A `BGRA8Unorm` view's is its `R8G8B8A8_UNORM` twin's only where its texture took the
++        // twin (`plan_with`): not over a buffer, nor of a texture of another format.
+         let twin = (written
+-            .then(|| srgb_twin(profile, d.pixel_format, usage))
++            .then(|| storage_twin(profile, d.pixel_format, usage))
+             .flatten())
++        .filter(|_| {
++            d.pixel_format != PixelFormat::BGRA8Unorm
++                || (root.descriptor.pixel_format == PixelFormat::BGRA8Unorm && root.twin.is_some())
++        })
+         .filter(|twin| image.view_formats.contains(twin))
+         .filter(|_| image.usage.contains(vk::ImageUsageFlags::STORAGE));
+         if !usable.contains(vk::ImageUsageFlags::SAMPLED) {
+@@ -6183,7 +6356,11 @@ impl Texture {
+                         &core.device,
+                         &core.counters,
+                         index,
+-                        (element, storage, plane_element),
++                        (
++                            element,
++                            own_storage(d.pixel_format, twin, storage),
++                            plane_element,
++                        ),
+                         looped,
+                     )
+                 }?;
+@@ -7632,6 +7809,20 @@ pub(crate) trait TextureObject {
+         self.object().twin.is_some()
+     }
+ 
++    /// Whether its storage element is a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin's view
++    /// (`bgra_twin`), which a kernel's write at a slot exchanges red and blue for under the
++    /// kernel's variant (`LoweringInputs::bgra_storage`), in place of an sRGB encode.
++    fn swaps(&self) -> bool {
++        self.encodes() && self.object().descriptor.pixel_format == PixelFormat::BGRA8Unorm
++    }
++
++    /// Where it [`swaps`](Self::swaps), whether a kernel may read it too: its twin reads without a
++    /// format (`bgra_twin_reads`).
++    fn swap_reads(&self) -> bool {
++        let inner = self.object();
++        bgra_twin_reads(inner.core.translator.profile(), inner.descriptor.usage)
++    }
++
+     /// Whether it is a view with a storage element through the storage usage its image took for
+     /// the view's format alone (`View`'s `extended`), which
+     /// [`Metrics::extended_view_dispatches`](crate::Metrics::extended_view_dispatches) counts.
+@@ -7777,7 +7968,9 @@ pub(crate) trait TextureObject {
+     fn hold_levels(&self) -> Result<(), Error> {
+         let inner = self.object();
+         let levels = inner.descriptor.mipmap_level_count;
+-        if levels < 2 || inner.index.is_none() {
++        // A texture of one level holds no run, its own element being its level, but where its
++        // storage view is a `BGRA8Unorm` texture's twin, which its own element does not hold.
++        if (levels < 2 && !self.swaps()) || inner.index.is_none() {
+             return Ok(());
+         }
+         let mut run = lock(&inner.levels);
+@@ -9150,7 +9343,10 @@ impl Device {
+         &self,
+         d: &TextureDescriptor,
+     ) -> Result<crate::surface::PlanePlan, Error> {
+-        let plan = self.prepare(d)?.1.unextended();
++        // A surface plane is planned without a `BGRA8Unorm` texture's twin (`plan_with`): its
++        // plan drops the storage usage the twin is for, and its view formats stay main's.
++        let (shape, usage) = own_checks(d)?;
++        let plan = plan_with(self.core(), d, usage, &shape, false)?.unextended();
+         if plan.attachment_word.is_some() {
+             return Err(Error::Unsupported(Gap::TextureFormat {
+                 pixel_format: d.pixel_format,
+@@ -9193,7 +9389,11 @@ impl Device {
+     ) -> Result<Texture, Error> {
+         let core = self.core();
+         let d = *descriptor;
+-        let checked = self.prepare(&d).and_then(|(shape, plan, usage)| {
++        // Planned as `plane_plan` plans it: without a `BGRA8Unorm` texture's twin (`plan_with`).
++        let prepared = own_checks(&d).and_then(|(shape, usage)| {
++            Ok((shape, plan_with(core, &d, usage, &shape, false)?, usage))
++        });
++        let checked = prepared.and_then(|(shape, plan, usage)| {
+             // With no index, a plane shaders reach is reached through its views alone.
+             if index.is_some() && !reached(d.pixel_format, usage) {
+                 return Err(Error::Refused(Refusal::TextureIndex { index }));
+@@ -9304,7 +9504,11 @@ impl Device {
+                         &core.device,
+                         &core.counters,
+                         index,
+-                        (element, storage, None),
++                        (
++                            element,
++                            own_storage(d.pixel_format, plan.twin, storage),
++                            None,
++                        ),
+                         looped,
+                     )
+                 }?;
+@@ -9375,3 +9579,72 @@ impl Texture {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod bgra_twin_tests {
++    use super::{bgra_twin, bgra_twin_reads, own_storage, PixelFormat, TextureUsage};
++    use ash::vk;
++    use ash::vk::Handle;
++    use metal2vulkan::device::{Device, DeviceDescription, VkFeature};
++    use metal2vulkan::vk as table;
++
++    /// The floor's device where `B8G8R8A8_UNORM` has no storage element and `R8G8B8A8_UNORM`
++    /// has one it writes without a format, reading without one where `reads`, and no
++    /// `shaderStorageImageReadWithoutFormat`: each format's own bit then governs its reads.
++    fn device(reads: bool) -> Device {
++        let path = metal2vulkan_devtools::validation_dir().join("profiles/runtime-floor.json");
++        let text = std::fs::read_to_string(&path).expect("runtime-floor.json");
++        let mut desc = DeviceDescription::from_khronos_json(&text, None).expect("description");
++        desc.features
++            .remove(&VkFeature::ShaderStorageImageReadWithoutFormat);
++        let storage = table::FormatFeatureFlags2::STORAGE_IMAGE;
++        let write = table::FormatFeatureFlags2::STORAGE_WRITE_WITHOUT_FORMAT;
++        let read = table::FormatFeatureFlags2::STORAGE_READ_WITHOUT_FORMAT;
++        let formats = &mut desc.formats.formats;
++        let bgra = formats
++            .get_mut(&table::Format::B8G8R8A8_UNORM)
++            .expect("BGRA8");
++        bgra.optimal_tiling = bgra.optimal_tiling.difference(storage | write | read);
++        let rgba = formats
++            .get_mut(&table::Format::R8G8B8A8_UNORM)
++            .expect("RGBA8");
++        rgba.optimal_tiling |= storage | write;
++        match reads {
++            true => rgba.optimal_tiling |= read,
++            false => rgba.optimal_tiling = rgba.optimal_tiling.difference(read),
++        }
++        Device::from_queries(desc).expect("device")
++    }
++
++    /// A `BGRA8Unorm` texture shaders write takes the `R8G8B8A8_UNORM` twin on a device that
++    /// stores no `B8G8R8A8_UNORM`, whether or not the twin reads without a format; a kernel may
++    /// read through it only where it does (`bgra_twin_reads`), as the encoder refuses such a read
++    /// otherwise (`StorageElementCase::ReadWithoutFormat`).
++    #[test]
++    fn a_bgra_twin_is_read_only_where_its_format_reads_without_a_format() {
++        let usage = TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE;
++        for reads in [false, true] {
++            let dev = device(reads);
++            let profile = dev.profile();
++            assert!(
++                bgra_twin(profile, PixelFormat::BGRA8Unorm, usage)
++                    == Some(vk::Format::R8G8B8A8_UNORM),
++                "reads {reads}"
++            );
++            assert_eq!(bgra_twin_reads(profile, usage), reads);
++        }
++    }
++
++    /// A `BGRA8Unorm` texture with an `R8G8B8A8_UNORM` twin publishes no storage view at its own
++    /// index, which an argument buffer or a resource ID reaches with no exchange of red and blue;
++    /// one without a twin, and an sRGB texture with its UNORM twin, publish theirs.
++    #[test]
++    fn a_bgra_twin_is_kept_out_of_the_texture_s_own_storage_element() {
++        let view = Some(vk::ImageView::from_raw(7));
++        let rgba = Some(vk::Format::R8G8B8A8_UNORM);
++        assert_eq!(own_storage(PixelFormat::BGRA8Unorm, rgba, view), None);
++        assert_eq!(own_storage(PixelFormat::BGRA8Unorm, None, view), view);
++        assert_eq!(own_storage(PixelFormat::RGBA8UnormSRGB, rgba, view), view);
++        assert_eq!(own_storage(PixelFormat::RGBA8Unorm, None, view), view);
++    }
++}
 diff --git a/crates/metal2vulkan-runtime/src/times.rs b/crates/metal2vulkan-runtime/src/times.rs
 index b2841d6d4ac3aaa08d4a1d5b0697ab89fc1b9d88..61d752ad83a19ae20f8b30df5b98e22a6d828351 100644
 --- a/crates/metal2vulkan-runtime/src/times.rs
@@ -1663,7 +2374,7 @@ index b2841d6d4ac3aaa08d4a1d5b0697ab89fc1b9d88..61d752ad83a19ae20f8b30df5b98e22a
          let (values, _) = read.ok()?;
          let host = host_nanos(values[1])?;
 diff --git a/crates/metal2vulkan-validation/profiles/runtime-floor.json b/crates/metal2vulkan-validation/profiles/runtime-floor.json
-index 0fbcc07c063a70c43c4e64fd9a0e6a5a28fcd0bc..19d8250858adcc0767c076e9576f4fbdc698d9bb 100644
+index 0fbcc07c063a70c43c4e64fd9a0e6a5a28fcd0bc..9e3e6a301f5e641e7d789ac4834fec68e5273c33 100644
 --- a/crates/metal2vulkan-validation/profiles/runtime-floor.json
 +++ b/crates/metal2vulkan-validation/profiles/runtime-floor.json
 @@ -1121,7 +1121,6 @@
@@ -1674,6 +2385,16 @@ index 0fbcc07c063a70c43c4e64fd9a0e6a5a28fcd0bc..19d8250858adcc0767c076e9576f4fbd
          "VK_EXT_line_rasterization": 1
        },
        "features": {
+@@ -1182,8 +1181,7 @@
+           "shaderSubgroupExtendedTypes": true,
+           "timelineSemaphore": true,
+           "hostQueryReset": true,
+-          "shaderOutputLayer": true,
+-          "shaderOutputViewportIndex": true
++          "shaderOutputLayer": true
+         },
+         "VkPhysicalDeviceVulkan13Features": {
+           "subgroupSizeControl": true,
 diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
 index b47f824f56d0ebb5174aa571c8bcfbf1de880d59..da427cd13e8d0c1de523cac6d5960ed83ca3afa2 100644
 --- a/crates/metal2vulkan/src/cache/codec.rs
@@ -1851,6 +2572,116 @@ index 53a158722bc870a00f5f3822e748da7273d26cdf..b9869d3cb66209b72b538e754ff730e4
      let one = per_lane_f(fb, [1.0; 4])?;
      fb.vector_shuffle(fractions, one, &[0, 1, 2, 7])
  }
+diff --git a/crates/metal2vulkan/src/lower/texture/mod.rs b/crates/metal2vulkan/src/lower/texture/mod.rs
+index cb69d09e7235848f934ee9c5fdf731b4eff753d6..c4caf28bbea872c808d07e6d8607a15701572139 100644
+--- a/crates/metal2vulkan/src/lower/texture/mod.rs
++++ b/crates/metal2vulkan/src/lower/texture/mod.rs
+@@ -1682,6 +1682,9 @@ pub(crate) fn storage_class(
+     if slot::srgb_storage(cx.inputs, s) {
+         return Ok(StorageImageClass::SrgbEncode);
+     }
++    if slot::bgra_storage(cx.inputs, s) {
++        return Ok(StorageImageClass::SwizzleBgra);
++    }
+     Ok(cx
+         .inputs
+         .storage_images
+diff --git a/crates/metal2vulkan/src/lower/texture/slot.rs b/crates/metal2vulkan/src/lower/texture/slot.rs
+index 0f80763734f51b5917af7f1fd6be0720ef3c6ba7..bc1e382f427045a0c063e5400b1e7dadda0aae01 100644
+--- a/crates/metal2vulkan/src/lower/texture/slot.rs
++++ b/crates/metal2vulkan/src/lower/texture/slot.rs
+@@ -657,6 +657,21 @@ fn storage_format(
+             StorageImageClass::SrgbEncode,
+         ));
+     }
++    // A `BGRA8Unorm` texture's storage element is an `R8G8B8A8_UNORM` view of its image, where the
++    // device stores no `B8G8R8A8_UNORM`: the slot exchanges red and blue
++    // (`LoweringInputs::bgra_storage`).
++    if bgra_storage(cx.inputs, s) {
++        if !cx
++            .profile
++            .accesses_without_format(s.uses.read, s.uses.write)
++        {
++            return Err(Unsupported::not_implemented(Feature::Format).into());
++        }
++        return Ok((
++            crate::spv::ImageFormat::Unknown,
++            StorageImageClass::SwizzleBgra,
++        ));
++    }
+     let Some(choice) = cx.inputs.storage_images.get(&s.slot) else {
+         if formatless_ok {
+             return Ok((
+@@ -950,10 +965,22 @@ fn level_views(
+     push: &mut Vec<PushField>,
+ ) -> Result<Option<u32>, Error> {
+     let u = &s.uses;
+-    if u.levels || u.level_views {
++    // A slot of a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin ([`bgra_storage`]) reaches the twin
++    // through its run alone, even at level 0: the runtime keeps the twin's view out of the
++    // texture's own storage element, which an argument buffer or a resource ID reaches with no
++    // exchange of red and blue.
++    let twin = bgra_storage(cx.inputs, s);
++    // A slot of the set this lowering does not exchange red and blue for (an integer one, or one a
++    // storage choice names) would reach the twin's `R8G8B8A8_UNORM` view as is, or the texture's
++    // own storage element, which is null: it is refused, as the texture's storage element is
++    // where there is no twin.
++    if cx.inputs.bgra_storage.contains(&s.slot) && !twin {
++        return Err(refuse());
++    }
++    if u.levels || u.level_views || twin {
+         push.push(PushField::TextureLevels(s.slot));
+     }
+-    if !u.level_views {
++    if !u.level_views && !twin {
+         return Ok(None);
+     }
+     // An image texel pointer into an element is not modelled (the atomics take no level).
+@@ -989,6 +1016,17 @@ pub(crate) fn srgb_storage(inputs: &crate::pipeline::LoweringInputs, s: &SlotPla
+         && image_class(s) == TexelClass::Float
+ }
+ 
++/// Whether storage slot `s` holds a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` view, which it reads
++/// and writes with red and blue exchanged (`LoweringInputs::bgra_storage`,
++/// `StorageImageClass::SwizzleBgra`): a `float` or `half` slot of the set that no storage choice
++/// names, and not an sRGB twin's.
++pub(crate) fn bgra_storage(inputs: &crate::pipeline::LoweringInputs, s: &SlotPlan) -> bool {
++    inputs.bgra_storage.contains(&s.slot)
++        && !srgb_storage(inputs, s)
++        && !inputs.storage_images.contains_key(&s.slot)
++        && image_class(s) == TexelClass::Float
++}
++
+ /// The declaration of slot `s`, checked on the profile, with the facts, push fields, and
+ /// descriptors it contributes.
+ fn declare_slot(
+@@ -1276,8 +1314,13 @@ impl SlotPlan {
+ /// an element of the array without a format: the runtime holds such a texture's UNORM twin there.
+ pub(crate) fn identity_class(decl: &ImageDecl) -> Option<ImageHandleClass> {
+     let storage = decl.usage == ImageUsage::Storage;
++    // So is one whose class exchanges red and blue (`SwizzleBgra`, `LoweringInputs::bgra_storage`):
++    // the runtime holds such a texture's `R8G8B8A8_UNORM` view there.
+     let srgb = storage
+-        && decl.class == StorageImageClass::SrgbEncode
++        && matches!(
++            decl.class,
++            StorageImageClass::SrgbEncode | StorageImageClass::SwizzleBgra
++        )
+         && decl.format == crate::spv::ImageFormat::Unknown;
+     let plain = !(decl.cube_as_array && !storage)
+         && decl.extended.is_none()
+diff --git a/crates/metal2vulkan/src/pipeline/api_tests.rs b/crates/metal2vulkan/src/pipeline/api_tests.rs
+index 38ac42e79c1f7c25542b86ddeb8f6cb567eae512..a56ee9213961e056554932c832dd503b7a737f01 100644
+--- a/crates/metal2vulkan/src/pipeline/api_tests.rs
++++ b/crates/metal2vulkan/src/pipeline/api_tests.rs
+@@ -173,6 +173,7 @@ mod serde_round_trips {
+             replay_bindings: true,
+             merged_draws: true,
+             srgb_storage: BTreeSet::from([slot(Stage::Kernel, SlotClass::Texture, 3)]),
++            bgra_storage: BTreeSet::from([slot(Stage::Kernel, SlotClass::Texture, 4)]),
+             viewport_index_varying: true,
+             max_call_stack_depth: Some(8),
+             open_cl_mode: true,
 diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
 index b0442871f8940bf56406a778f6d67c915886fa72..8471786908121febf6a79b5f3e687f405cbb84f1 100644
 --- a/crates/metal2vulkan/src/pipeline/color_writes.rs
@@ -1965,6 +2796,34 @@ index f37f4fb175114f045b312c975834bca84a998ac7..f20a1ab00efb5d465d505f3a306fdb71
      out.word_colors =
          crate::pipeline::color_writes::word_colors(d.color_attachments, d.alpha_to_coverage, p);
      if v.input_attachments {
+diff --git a/crates/metal2vulkan/src/pipeline/compile/key.rs b/crates/metal2vulkan/src/pipeline/compile/key.rs
+index dcf8d5c1df6d44225caba03355b69ebe15e0a2fd..cfc8c7805131f3c0c080c915078f6b52a35169fe 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/key.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
+@@ -226,6 +226,11 @@ pub fn function_key(
+             .bytes(format!("{:?}", inputs.srgb_storage).as_bytes());
+     }
+     // Appended only when set, as `signed_color_attachments`.
++    if !inputs.bgra_storage.is_empty() {
++        h.bytes(b"bgra-storage")
++            .bytes(format!("{:?}", inputs.bgra_storage).as_bytes());
++    }
++    // Appended only when set, as `signed_color_attachments`.
+     if !inputs.extended_range.is_empty() {
+         h.bytes(b"extended-range")
+             .bytes(format!("{:?}", inputs.extended_range).as_bytes());
+diff --git a/crates/metal2vulkan/src/pipeline/compile/tests.rs b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+index 8c376be300bd5d238f6314e1ad13df521cd86277..28c4d9364cea4bec8ba1f5220d0e7a8f27520a72 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/tests.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+@@ -640,6 +640,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
+                 .replace(", replay_bindings: false", "")
+                 .replace(", merged_draws: false", "")
+                 .replace(", srgb_storage: {}", "")
++                .replace(", bgra_storage: {}", "")
+                 .replace(", viewport_index_varying: false", "")
+                 .replace(", max_call_stack_depth: None", "")
+                 .replace(", open_cl_mode: false", "")
 diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
 index 422325999c73cb9b265c82d70b9346b59225380d..5ed222d84130833d6a40b745d81bd2ab6a681cc1 100644
 --- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
@@ -2253,10 +3112,25 @@ index ee6298998521e63469bd69ebe125d6f79957b6fc..a34a3c32696d6a6e634b90549290ea9c
                          };
                          let mut usages = BTreeSet::from([FormatUsage::ColorAttachment]);
 diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-index b1d7e69ebbda4ed104f60be6a604b24c85480bf5..668b3b3a777dce01c5eb1600e08fe8461297e145 100644
+index b1d7e69ebbda4ed104f60be6a604b24c85480bf5..8831c51576a50cd4068ab782910b3bcc88445672 100644
 --- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 +++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-@@ -849,6 +849,12 @@ pub struct ExtendedUnormColor {
+@@ -119,6 +119,14 @@ pub struct LoweringInputs {
+     /// its reads decode. A slot of no such access, or of another numeric type, is ignored.
+     #[cfg_attr(feature = "serde", serde(default))]
+     pub srgb_storage: BTreeSet<SlotRef>,
++    /// Storage texture slots bound to a `BGRA8Unorm` texture whose storage element is a view of
++    /// `R8G8B8A8_UNORM`, on a device that stores no `B8G8R8A8_UNORM` through a storage image
++    /// (PowerVR's C-Series driver lists no `STORAGE_IMAGE` for it, which Vulkan does not
++    /// require): each such slot a `half` or `float` function writes or reads is declared without
++    /// a format, of class `SwizzleBgra`, so its writes and reads exchange red and blue. A slot of
++    /// no such access, or of another numeric type, is ignored.
++    #[cfg_attr(feature = "serde", serde(default))]
++    pub bgra_storage: BTreeSet<SlotRef>,
+     /// The fragment function's render pipeline has a vertex function that writes
+     /// `[[viewport_array_index]]`. That function stores `ViewportIndex` as 0 for an index at or
+     /// past the draw's viewport count, where Metal draws through viewport 0 and its fragment
+@@ -849,6 +857,12 @@ pub struct ExtendedUnormColor {
      /// (`lower::stage_io::extended_unorm_color`): `None` for every other format.
      #[cfg_attr(feature = "serde", serde(default))]
      pub plane: Option<u32>,
@@ -2269,7 +3143,7 @@ index b1d7e69ebbda4ed104f60be6a604b24c85480bf5..668b3b3a777dce01c5eb1600e08fe846
  }
  
  impl ExtendedUnormColor {
-@@ -858,6 +864,7 @@ impl ExtendedUnormColor {
+@@ -858,6 +872,7 @@ impl ExtendedUnormColor {
              pixel_format,
              blend: None,
              plane: None,
@@ -2277,7 +3151,7 @@ index b1d7e69ebbda4ed104f60be6a604b24c85480bf5..668b3b3a777dce01c5eb1600e08fe846
          }
      }
  
-@@ -877,6 +884,15 @@ impl ExtendedUnormColor {
+@@ -877,6 +892,15 @@ impl ExtendedUnormColor {
              ..self
          }
      }
@@ -2387,3 +3261,98 @@ index 484a82d2ea00e964b619bb7758c33682fc7ecc19..c2ca3f34fcd95ef990d235e90046cea1
  /// A read of an `RGB10A8_2P_XR10` color 0 whose function may use its alpha lane
  /// (`exf_fetch_blend`'s `float4`, read whole into its blend) builds on every committed profile
  /// with the attachment feedback loop: the function pushes the attachment's set-2 element
+diff --git a/crates/metal2vulkan/src/tests/engine_rgbx_storage.rs b/crates/metal2vulkan/src/tests/engine_rgbx_storage.rs
+index 734b8c753372b7c99e400dd3bb0f7d2159e9d01b..b440c655d9b40c2b94f8fa920b7b7bb26a35d06d 100644
+--- a/crates/metal2vulkan/src/tests/engine_rgbx_storage.rs
++++ b/crates/metal2vulkan/src/tests/engine_rgbx_storage.rs
+@@ -210,6 +210,90 @@ fn an_srgb_storage_write_takes_the_devices_conversion() {
+     assert!(ran > 0);
+ }
+ 
++/// The lowering inputs holding texture slot 0 as a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin
++/// (`LoweringInputs::bgra_storage`), as the runtime gives them on a device that stores no
++/// `B8G8R8A8_UNORM`.
++fn bgra_twin() -> LowerInputs {
++    let mut inputs = LowerInputs::new();
++    inputs.bgra_storage.insert(SLOT);
++    inputs
++}
++
++/// Whether SPIR-V module `words` holds an `OpVectorShuffle` of one vector with itself into `lanes`.
++fn shuffles(words: &[u32], lanes: [u32; 4]) -> bool {
++    let mut at = 5;
++    while at < words.len() {
++        let count = (words[at] >> 16) as usize;
++        let op = words[at] & 0xffff;
++        // OpVectorShuffle: result type, result, vector 1, vector 2, then the components.
++        if op == 79
++            && count == 9
++            && words[at + 3] == words[at + 4]
++            && words[at + 5..at + 9] == lanes
++        {
++            return true;
++        }
++        at += count.max(1);
++    }
++    false
++}
++
++/// A slot of `LoweringInputs::bgra_storage` (a `BGRA8Unorm` texture held through its
++/// `R8G8B8A8_UNORM` twin's storage element, on a device that stores no `B8G8R8A8_UNORM`) is declared
++/// without a format, of class `SwizzleBgra`: a write, `access::write` and `read_write`, and a
++/// `read_write` read exchange red and blue (an `OpVectorShuffle` of lanes 2, 1, 0, 3), `float` and
++/// `half`, on every committed profile, reaching the twin through the run of level elements its
++/// `PushField::TextureLevelBase` names; each module validates. The same kernel without the input,
++/// where it is lowered (a formatless read is not on a profile that reads no storage image without a
++/// format), exchanges nothing under another key; an integer slot of the set, which it does not
++/// exchange, is refused, at any level.
++#[test]
++fn a_bgra_twin_slot_exchanges_red_and_blue() {
++    let swap = [2, 1, 0, 3];
++    let mut ran = 0;
++    for texel in [Texel::Float, Texel::Half, Texel::Uint] {
++        let kernels = [
++            ("write", write_kernel(texel, "write")),
++            ("read_write", write_kernel(texel, "read_write")),
++            ("read", read_kernel(texel, 0)),
++        ];
++        for (access, body) in kernels {
++            let what = format!("{texel:?} {access}");
++            let Some(bc) = assemble(&what, &body) else {
++                return;
++            };
++            for (stem, p) in committed_profiles().expect("profiles") {
++                let what = format!("{what} on {stem}");
++                let compile = |inputs: &LowerInputs| {
++                    crate::pipeline::testing::compile_with(&bc, "k", &p, inputs)
++                };
++                // Without the input, a formatless read is refused on a profile that reads no
++                // storage image without a format: the slot names no format there.
++                let plain = compile(&LowerInputs::new()).ok();
++                if texel == Texel::Uint {
++                    assert!(compile(&bgra_twin()).is_err(), "{what}");
++                    continue;
++                }
++                let a = compile(&bgra_twin()).unwrap_or_else(|e| panic!("{what}: {e}"));
++                link_and_validate(&a, &p).unwrap_or_else(|e| panic!("{what}: {e}"));
++                assert!(shuffles(&a.module.words, swap), "{what}");
++                // The slot reaches the twin through its run of level elements alone, which the
++                // runtime's push names, as its own storage element stays null.
++                use crate::pipeline::sym::PushField;
++                let pushes = |field| (a.interface.push.fields.iter()).any(|f| f.field == field);
++                assert!(pushes(PushField::TextureLevelBase(SLOT)), "{what}");
++                assert!(pushes(PushField::TextureLevels(SLOT)), "{what}");
++                if let Some(plain) = plain {
++                    assert_ne!(a.key, plain.key, "{what}");
++                    assert!(!shuffles(&plain.module.words, swap), "{what}");
++                }
++                ran += 1;
++            }
++        }
++    }
++    assert!(ran > 0);
++}
++
+ /// Under the identity domains, an `access::write` slot of `LoweringInputs::srgb_storage` (an 8-bit
+ /// sRGB texture held through its UNORM twin's storage element) writes through the formatless
+ /// storage array's element, encoding each color channel by the MSL transfer through the device's
