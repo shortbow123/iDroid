@@ -93,8 +93,11 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   and Android's media volume scales on top.
 - **Battery (`BatteryLink.java`).** Sends Android's battery readings over an app-private Unix
   socket. The kernel checks the peer UID and waits up to two seconds for a valid initial report
-  when the app configures the socket. IOKit reads one report per request and notifies clients
-  with active registrations when the gauge changes.
+  when the app configures the socket. A report needs the percent, the status, the plugs and
+  whether there is a battery; a temperature, voltage, current or charge left that no phone's
+  battery measures (Android's gauges differ in their units) is left out of it, and
+  `ikernel.log` says so once. IOKit reads one report per request and notifies clients with
+  active registrations when the gauge changes.
 - **Boot screen & icon (`BootAnimation.java`, `BootProgress.java`, `BootLog.java`,
   `tools/gen_logo.py`).** Until iOS's Home Screen is up (`HomeReady.java`), displays the
   iDroid logo (an Android robot with an apple on its belly). `BootAnimation.java` animates

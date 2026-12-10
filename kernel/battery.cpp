@@ -77,7 +77,35 @@ void* watch_main(void* arg) {
   }
 }
 
+// What a phone's (or a tablet's) battery can measure: beyond it the host's gauge says
+// something else, in another unit most often.
+constexpr int32_t kMinTemperature = -2731, kMaxTemperature = 2000;  // 0.1 degrees Celsius
+constexpr int32_t kMaxMillivolts = 100000, kMaxMilliamps = 100000;
+constexpr int64_t kMinFullCharge = 500, kMaxFullCharge = 50000;  // mAh
+
+// The battery's capacity, as the charge left and the percent make it; 0: they do not.
+int64_t full_charge_of(const Report& r) {
+  if (r.charge <= 0 || r.percent <= 0) return 0;
+  const int64_t full = static_cast<int64_t>(r.charge) * 100 / r.percent;
+  return full >= kMinFullCharge && full <= kMaxFullCharge ? full : 0;
+}
+
 }  // namespace
+
+bool admit(Report* r) {
+  if (r->percent < 0 || r->percent > 100 || r->status < 1 || r->status > kStatusFull || r->plugged < 0 ||
+      (r->present != 0 && r->present != 1))
+    return false;
+  if (r->temperature < kMinTemperature || r->temperature > kMaxTemperature) r->temperature = kNotMeasured;
+  if (r->voltage < 0 || r->voltage > kMaxMillivolts) r->voltage = kNotMeasured;
+  if (r->current < -kMaxMilliamps || r->current > kMaxMilliamps) r->current = kNotMeasured;
+  // A charge left that is not the percent of a battery's capacity (a counter in another
+  // unit, or one that counts something else) would be read as the battery's own: no charge
+  // of a full battery is an empty one, whatever the percent says.
+  if (!full_charge_of(*r)) r->charge = -1;
+  if (r->cycles < 0) r->cycles = -1;
+  return true;
+}
 
 void init() {
   g_shared = new (shm::alloc(sizeof(Shared))) Shared();
@@ -100,8 +128,7 @@ void report(const Report& r) {
     shm::Hold hold(g_shared->lock);
     first = g_shared->generation.load(std::memory_order_relaxed) == 0;
     g_shared->report = r;
-    if (r.charge > 0 && r.percent > 0)
-      g_shared->full_charge = static_cast<int64_t>(r.charge) * 100 / r.percent;
+    if (const int64_t full = full_charge_of(r)) g_shared->full_charge = full;
     g_shared->generation.fetch_add(1, std::memory_order_release);
   }
   shm::futex_wake_all(&g_shared->generation);

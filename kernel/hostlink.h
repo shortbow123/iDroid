@@ -39,9 +39,11 @@
 // record whenever it changes: u32 'IDBT', then i32 each: percent, BatteryManager status,
 // plugged (BatteryManager.BATTERY_PLUGGED_* bits), present, temperature (0.1 degrees
 // Celsius), millivolts, milliamps (into the battery: negative while it discharges), the
-// charge left in mAh and the charge cycles (-1 each: not known). The first process (launchd)
-// serves it from the start: a process reads whether there is a battery once (MobileGestalt's
-// gas-gauge-battery, from BatteryInstalled), so the first reading must come before them.
+// charge left in mAh and the charge cycles (-1 each: not known). Android's gauges differ in
+// what they measure and in its unit: battery::admit says what of a record is a reading. The
+// first process (launchd) serves it from the start: a process reads whether there is a
+// battery once (MobileGestalt's gas-gauge-battery, from BatteryInstalled), so the first
+// reading must come before them.
 #pragma once
 #include <cstdint>
 
