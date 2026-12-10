@@ -18,6 +18,8 @@ enum class Log : uint32_t {
   kCaller = 1u << 6,   // with trap: the guest return address of each call
   kFrames = 1u << 7,   // the display: swaps a second and how long each waited for its picture;
                        // a moving finger's samples a second and how they were spaced
+  kProc = 1u << 8,     // processes: each program as it starts, each process as it ends (a
+                       // line each: what the app's boot log shows)
 };
 
 extern uint32_t g_log_mask;
