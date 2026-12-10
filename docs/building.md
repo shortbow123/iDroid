@@ -56,6 +56,25 @@ scripts/build-apk.sh
 > builds use your local keystore; if you distribute a modified build, change the app name,
 > package name, and icon as required by [TRADEMARKS.md](../TRADEMARKS.md).
 
+## The Perf app (`guest/perf`)
+
+Perf is an iOS app that measures the device it runs on (processor, memory, kernel calls,
+storage, Metal, and the screen's frame rate) and lists the results in units of work and
+time. It is not part of the APK; it is installed like any other `.ipa`:
+
+```sh
+scripts/build-perf.sh       # the Perf app (arm64, iOS SDK) -> build/guest-perf/Perf.ipa
+adb push build/guest-perf/Perf.ipa /sdcard/Download/   # then share it to iDroid: "Install in iOS"
+```
+
+The `.ipa` is ad hoc signed, which is all iDroid needs; signed with a certificate of your
+own it also runs on an iPhone (iOS 15 or later), to compare the two. The measurements that
+need nothing of iOS's are plain C and run on a computer too:
+
+```sh
+cc -O2 -DPERF_MAIN guest/perf/workloads.c -lpthread -o /tmp/perf && /tmp/perf
+```
+
 ## Deploying from a computer (`scripts/demo.sh`)
 
 ```sh
