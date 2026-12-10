@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Name lookups through the DNS-SD socket, as on a booted system, with the DNS bridge
-// (guest/dns, built into build/guest by scripts/build-guest.sh) started here on a socket of
-// the test's own: libsystem_dnssd asks at the path DNSSD_UDS_PATH names. The bridge answers
-// names under "localhost" itself, so no network is needed.
+// Name lookups through the DNS-SD socket, /var/run/mDNSResponder, as on a booted system.
+// Where nothing answers there (a test's ikernel has no launchd), the DNS bridge (guest/dns,
+// built into build/guest by scripts/build-guest.sh) is started on it for the test; beside a
+// running system (IDROID_TARGET=app) that system's own is asked. The path cannot be another:
+// libsystem_dnssd reads DNSSD_UDS_PATH only in a process that issetugid() is true of. The
+// bridge answers names under "localhost" itself, so no network is needed.
 #include <arpa/inet.h>
 #include <dns_sd.h>
 #include <errno.h>
@@ -17,12 +19,13 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 extern char** environ;
 
-#define SOCKET_PATH "/tmp/idroid-dnssd-test.sock"
+#define SOCKET_PATH "/var/run/mDNSResponder"
 #define NAME "idroid-test.localhost"
 
 static pid_t bridge = -1;
@@ -97,16 +100,27 @@ static int resolve(const char* name, int family, char* text, size_t size) {
   return 0;
 }
 
+// Whether a daemon takes connections on the socket (a file a system left is none).
+static int served(void) {
+  struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = SOCKET_PATH};
+  addr.sun_len = SUN_LEN(&addr);
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  int ok = fd >= 0 && connect(fd, (struct sockaddr*)&addr, addr.sun_len) == 0;
+  close(fd);
+  return ok;
+}
+
 int main(void) {
   pthread_t thread;
   pthread_create(&thread, NULL, watchdog, NULL);
-  setenv("DNSSD_UDS_PATH", SOCKET_PATH, 1);
-  unlink(SOCKET_PATH);
-  char* args[] = {"/usr/local/bin/idroid-dns", "--socket", SOCKET_PATH, NULL};
-  if (posix_spawn(&bridge, args[0], NULL, NULL, args, environ)) return fail("cannot start the DNS bridge");
-  struct stat st;
-  for (int i = 0; i < 100 && (lstat(SOCKET_PATH, &st) || !S_ISSOCK(st.st_mode)); ++i) usleep(50000);
-  if (lstat(SOCKET_PATH, &st) || !S_ISSOCK(st.st_mode)) return fail("the DNS bridge made no socket");
+  if (!served()) {
+    mkdir("/var/run", 0755);
+    char* args[] = {"/usr/local/bin/idroid-dns", "--socket", SOCKET_PATH, NULL};
+    if (posix_spawn(&bridge, args[0], NULL, NULL, args, environ)) return fail("cannot start the DNS bridge");
+    for (int i = 0; i < 100 && !served(); ++i) usleep(50000);
+    if (!served()) return fail("the DNS bridge takes no connections");
+  }
+  printf("the socket's daemon: %s\n", bridge > 0 ? "started here" : "the system's");
 
   // A connection of one request: which daemon this is.
   uint32_t version = 0, size = sizeof version;
@@ -155,10 +169,12 @@ int main(void) {
   printf("getaddrinfo, no such name: %s\n", error ? gai_strerror(error) : found);
   if (!error) return fail("getaddrinfo found a name that cannot be");
 
-  kill(bridge, SIGTERM);
-  int status = 0;
-  waitpid(bridge, &status, 0);
-  unlink(SOCKET_PATH);
+  if (bridge > 0) {
+    int status = 0;
+    kill(bridge, SIGTERM);
+    waitpid(bridge, &status, 0);
+    unlink(SOCKET_PATH);
+  }
   puts("done");
   return 0;
 }
