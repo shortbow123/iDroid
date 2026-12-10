@@ -284,20 +284,11 @@ std::mutex g_battery_fds_lock;
 int g_battery_listener = -1;
 int g_battery_client = -1;
 
-bool valid_battery_report(const battery::Report& r) {
-  return r.percent >= 0 && r.percent <= 100 &&
-         r.status >= 1 && r.status <= battery::kStatusFull &&
-         r.plugged >= 0 && (r.present == 0 || r.present == 1) &&
-         r.temperature >= -2731 && r.temperature <= 2000 &&
-         r.voltage >= 0 && r.voltage <= 100000 &&
-         r.current >= -100000 && r.current <= 100000 &&
-         r.charge >= -1 && r.cycles >= -1;
-}
-
 // The fuel gauge's readings, from one client at a time, for as long as the system runs.
 void* battery_main(void*) {
   const int ls = g_battery_listener;
   const uid_t uid = getuid();
+  bool refused = false, told = false;  // what the log has, once for the system
   while (true) {
     pollfd ready{ls, POLLIN, 0};
     if (poll(&ready, 1, -1) < 0) {
@@ -331,9 +322,26 @@ void* battery_main(void*) {
         uint32_t magic;
         memcpy(&magic, record, 4);
         if (magic != kBatteryMagic) break;
-        battery::Report reading;
-        memcpy(&reading, record + 4, sizeof reading);
-        if (valid_battery_report(reading)) battery::report(reading);
+        battery::Report said;
+        memcpy(&said, record + 4, sizeof said);
+        battery::Report reading = said;
+        if (!battery::admit(&reading)) {
+          if (!refused)
+            logf("ikernel: battery link: not a reading: %d%%, status %d, plugged %d, present %d", said.percent,
+                 said.status, said.plugged, said.present);
+          refused = true;
+          continue;
+        }
+        // Once: a gauge that measures in another unit does at every reading.
+        const bool left_out = reading.temperature != said.temperature || reading.voltage != said.voltage ||
+                              reading.current != said.current || (reading.charge != said.charge && said.percent > 0);
+        if (left_out && !told) {
+          told = true;
+          logf("ikernel: battery link: the host's gauge says what no battery measures, left out where it does: "
+               "%d (0.1 C), %d mV, %d mA, %d mAh at %d%%",
+               said.temperature, said.voltage, said.current, said.charge, said.percent);
+        }
+        battery::report(reading);
       }
     }
     std::lock_guard<std::mutex> hold(g_battery_fds_lock);

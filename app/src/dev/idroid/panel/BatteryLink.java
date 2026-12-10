@@ -85,6 +85,10 @@ final class BatteryLink {
         int microampHours = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
         int charge = microampHours == Integer.MIN_VALUE || microampHours <= 0 ? -1 : microampHours / 1000;
         int cycles = Build.VERSION.SDK_INT >= 34 ? i.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1) : -1;
+        // Millivolts by convention (the documentation names no unit). A gauge that gives
+        // microvolts is told by the size: no phone's battery has a thousand volts.
+        int voltage = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+        if (voltage >= 1000000) voltage /= 1000;
         ByteBuffer b = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(MAGIC);
         b.putInt(percent);
@@ -92,7 +96,7 @@ final class BatteryLink {
         b.putInt(i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0));
         b.putInt(i.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) ? 1 : 0);
         b.putInt(i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0));
-        b.putInt(i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0));
+        b.putInt(voltage);
         b.putInt(current);
         b.putInt(charge);
         b.putInt(cycles);

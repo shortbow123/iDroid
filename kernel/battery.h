@@ -16,13 +16,22 @@ struct Report {
   int32_t status;       // BatteryManager.BATTERY_STATUS_*
   int32_t plugged;      // BatteryManager.BATTERY_PLUGGED_* bits; 0: on battery
   int32_t present;
-  int32_t temperature;  // 0.1 degrees Celsius
-  int32_t voltage;      // mV
-  int32_t current;      // mA into the battery, negative while it discharges
+  int32_t temperature;  // 0.1 degrees Celsius; kNotMeasured once admitted: not known
+  int32_t voltage;      // mV; kNotMeasured once admitted: not known
+  int32_t current;      // mA into the battery, negative while it discharges; kNotMeasured likewise
   int32_t charge;       // mAh left; -1: not known
   int32_t cycles;       // -1: not known
 };
 inline constexpr int32_t kStatusCharging = 2, kStatusFull = 5;  // BatteryManager's
+inline constexpr int32_t kNotMeasured = INT32_MIN;
+
+// Whether a record from the host is a reading: it is one when it says how full the battery
+// is and what it is doing (the percent, the status, the plugs, whether there is a battery).
+// What else it says is the gauge's, and gauges differ in what they measure and in its unit:
+// a temperature, voltage or current no phone's battery has, and a charge left that makes
+// the battery's capacity one no phone's is, are not known, and the reading stands without
+// them. (A reading refused for them would leave iOS a battery that is never read: empty.)
+bool admit(Report* r);
 
 // The reading every process shares: made once, before the first fork.
 void init();

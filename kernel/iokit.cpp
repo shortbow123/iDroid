@@ -577,10 +577,15 @@ void read_battery(Value& props) {
   }
   const int64_t left = r.charge >= 0 ? r.charge : full * r.percent / 100;
   number("AppleRawCurrentCapacity", left);
-  number("Voltage", r.voltage);
-  number("Amperage", r.current);
-  number("InstantAmperage", r.current);
-  number("Temperature", static_cast<int64_t>(r.temperature) * 10);  // 0.01 degrees Celsius
+  // What the host's gauge does not measure stays as the registry has it.
+  const bool volts = r.voltage != battery::kNotMeasured;
+  if (volts) number("Voltage", r.voltage);
+  if (r.current != battery::kNotMeasured) {
+    number("Amperage", r.current);
+    number("InstantAmperage", r.current);
+  }
+  if (r.temperature != battery::kNotMeasured)
+    number("Temperature", static_cast<int64_t>(r.temperature) * 10);  // 0.01 degrees Celsius
   if (r.cycles >= 0) number("CycleCount", r.cycles);
   // The gauge's own readings, which the battery's readers (powerlog's battery table among
   // them) take from BatteryData, not from the keys above.
@@ -588,7 +593,7 @@ void read_battery(Value& props) {
     set(data, key, full);
   set(data, "AppleRawCurrentCapacity", left);
   set(data, "StateOfCharge", r.percent);
-  set(data, "Voltage", r.voltage);
+  if (volts) set(data, "Voltage", r.voltage);
   if (r.cycles >= 0) set(data, "CycleCount", r.cycles);
 }
 
