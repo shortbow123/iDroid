@@ -560,9 +560,30 @@ func ensureOwnJobs(root string) error {
 	return nil
 }
 
+// DNS-SD's local socket, where libinfo's getaddrinfo and DNSServiceQueryRecord/GetAddrInfo
+// callers ask (#210). launchd makes it for the job that lists it under Sockets: mDNSResponder's
+// job, as Apple publishes it, lists it as "Listeners" and checks it in by that name. With the
+// DNS stand-in in place the stand-in gets it, and mDNSResponder, which keeps multicast DNS
+// (Bonjour), gets the same socket on a path of its own, where the stand-in hands it what it
+// does not answer itself. Without a launchd socket mDNSResponder would unlink the path and
+// bind one itself.
+const dnssdSocketPath = "/var/run/mDNSResponder"
+const mdnsSocketPath = "/var/run/mDNSResponder.firmware"
+
+// listenersAt moves a job's "Listeners" socket from one path to another. Says whether it did.
+func listenersAt(job map[string]any, from, to string) bool {
+	sockets, _ := job["Sockets"].(map[string]any)
+	listeners, _ := sockets["Listeners"].(map[string]any)
+	if listeners == nil || listeners["SockPathName"] != from {
+		return false
+	}
+	listeners["SockPathName"] = to
+	return true
+}
+
 // ownJobs puts iDroid's jobs into a cache's LaunchDaemons: the installer always, the DNS
-// stand-in where its binary is (and mDNSResponder then gives up its service). Says whether
-// anything changed.
+// stand-in where its binary is (and mDNSResponder then gives up its service and its socket).
+// Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	want := installerJob()
 	changed := !reflect.DeepEqual(lds[installerJobKey], want)
@@ -577,18 +598,25 @@ func ownJobs(root string, lds map[string]any) bool {
 			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
 			"UserName":         "mobile",
 			"MachServices":     map[string]any{service: true},
-			// Up from boot: DNS-SD's local socket (/var/run/mDNSResponder, #210) is bound by
-			// the daemon itself, and a client that connects there first (getaddrinfo) would
-			// otherwise find nothing until something asked for the Mach service.
+			"Sockets": map[string]any{"Listeners": map[string]any{
+				"SockFamily":   "Unix",
+				"SockPathName": dnssdSocketPath,
+				"SockPathMode": uint64(0o666),
+			}},
+			// Up from boot: where launchd cannot hand it the socket, the daemon binds it
+			// itself, and a client that connects there first (getaddrinfo) would otherwise
+			// find nothing until something asked for the Mach service.
 			"RunAtLoad": true,
 			"KeepAlive": true,
 		}
+		changed = listenersAt(mdns, dnssdSocketPath, mdnsSocketPath) || changed
 		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
 		delete(services, service)
 		lds[dnsJobKey] = job
 	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
 		delete(lds, dnsJobKey)
 		services[service] = true
+		listenersAt(mdns, mdnsSocketPath, dnssdSocketPath)
 		changed = true
 	}
 	return changed

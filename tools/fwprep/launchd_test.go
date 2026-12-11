@@ -74,7 +74,11 @@ func TestDNSJob(t *testing.T) {
 	}
 	const service = "com.apple.dnssd.service"
 	const control = "com.apple.mDNSResponder.control"
-	mdns := map[string]any{"MachServices": map[string]any{service: true, control: true}}
+	listeners := map[string]any{"SockFamily": "Unix", "SockPathName": dnssdSocketPath, "SockPathMode": 438}
+	mdns := map[string]any{
+		"MachServices": map[string]any{service: true, control: true},
+		"Sockets":      map[string]any{"Listeners": listeners},
+	}
 	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{mdnsJobKey: mdns}}); err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +110,23 @@ func TestDNSJob(t *testing.T) {
 		}
 		if installed && job["MachServices"].(map[string]any)[service] != true {
 			t.Fatal("bridge did not claim DNS-SD")
+		}
+		// DNS-SD's socket goes with the service; mDNSResponder keeps one on a path of its own.
+		path := func(job map[string]any) any {
+			sockets, _ := job["Sockets"].(map[string]any)
+			listeners, _ := sockets["Listeners"].(map[string]any)
+			return listeners["SockPathName"]
+		}
+		mdnsPath := path(jobs[mdnsJobKey].(map[string]any))
+		if installed && (path(job) != dnssdSocketPath || mdnsPath != mdnsSocketPath) {
+			t.Fatalf("socket: DNS job %v, mDNSResponder %v", path(job), mdnsPath)
+		}
+		if !installed && mdnsPath != dnssdSocketPath {
+			t.Fatalf("socket not given back: mDNSResponder %v", mdnsPath)
+		}
+		// A cache that has them as they should be is not written again.
+		if ownJobs(root, jobs) {
+			t.Fatalf("installed=%t: jobs changed again", installed)
 		}
 	}
 }
