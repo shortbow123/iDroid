@@ -248,7 +248,14 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         return true;
       }
       if (howto & kPanic) {
-        logf("%s: userspace panic: %.200s", who, a[1] ? reinterpret_cast<const char*>(a[1]) : "");
+        // The message is the guest's pointer: read a byte at a time, up to where it ends or
+        // is not mapped, so a bad one costs the message and not this call (the shutdown has
+        // begun: a fault here would leave every later reboot answered EBUSY).
+        char said[201] = "";
+        for (size_t i = 0; a[1] && i + 1 < sizeof said; ++i)
+          if (!copy_in(&said[i], a[1] + i, 1) || !said[i]) break;
+        said[sizeof said - 1] = 0;
+        logf("%s: userspace panic: %s", who, said);
       } else {
         const char* how = howto & kHalt ? "halt" : "restart";
         logf("%s: %s", who, how);
