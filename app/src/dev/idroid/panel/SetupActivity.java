@@ -211,18 +211,32 @@ public final class SetupActivity extends Activity {
                 memOk ? GREEN : AMBER);
 
         // Enough for a download, or only for an IPSW already on the phone (amber), or neither.
-        boolean storage = Setup.storageOk(this), storageLocal = Setup.storageOkLocal(this);
-        ok &= storageLocal;
+        // What an install under way (or stopped part way) has unpacked counts: measured first.
+        boolean measuring = !Kernel.hasFirmware(this) && !Setup.roomKnown(this, () -> {
+            if (step == Step.DEVICE && !isFinishing()) render();
+        });
         String free = Setup.bytes(Setup.freeStorage(this));
-        item(R.string.device_storage, Kernel.hasFirmware(this) ? getString(R.string.device_storage_installed, free)
-                : storage ? getString(R.string.device_storage_ok, free)
-                : storageLocal ? getString(R.string.device_storage_local, free, Setup.bytes(Setup.storageNeeded(this)))
-                : getString(R.string.device_storage_low, free, Setup.bytes(Setup.storageNeededLocal(this))),
-                storage ? GREEN : storageLocal ? AMBER : RED);
+        if (measuring) {
+            ok = false;
+            item(R.string.device_storage, getString(R.string.device_storage_measuring, free), GREY);
+        } else {
+            boolean storage = Setup.storageOk(this), storageLocal = Setup.storageOkLocal(this);
+            ok &= storageLocal;
+            item(R.string.device_storage, Kernel.hasFirmware(this) ? getString(R.string.device_storage_installed, free)
+                    : storage ? getString(R.string.device_storage_ok, free)
+                    : storageLocal ? getString(R.string.device_storage_local, free,
+                            Setup.bytes(Setup.stillNeeded(this, Setup.storageNeeded(this))))
+                    : getString(R.string.device_storage_low, free,
+                            Setup.bytes(Setup.stillNeeded(this, Setup.storageNeededLocal(this)))),
+                    storage ? GREEN : storageLocal ? AMBER : RED);
+        }
 
-        if (!ok) {
+        if (!ok && !measuring) {
             boolean onlySpace = missing == null && kernel;
-            if (onlySpace) button(body, getString(R.string.retry), v -> render());
+            if (onlySpace) button(body, getString(R.string.retry), v -> {
+                Setup.forgetRoom();
+                render();
+            });
             else text(body, getString(R.string.device_unsupported), 16, RED);
         }
         next.setEnabled(ok);
@@ -430,10 +444,17 @@ public final class SetupActivity extends Activity {
 
         if (running) {
             button(body, getString(R.string.firmware_pause), v -> DownloadService.pause(this));
+        } else if (!Setup.roomKnown(this, () -> {
+            if (step == Step.FIRMWARE && !isFinishing()) render();
+        })) {
+            text(body, getString(R.string.device_storage_measuring, Setup.bytes(Setup.freeStorage(this))), 15, GREY);
         } else if (!Setup.storageOk(this)) {
             text(body, getString(R.string.device_storage_low, Setup.bytes(Setup.freeStorage(this)),
-                    Setup.bytes(Setup.storageNeeded(this))), 15, RED);
-            button(body, getString(R.string.retry), v -> render());
+                    Setup.bytes(Setup.stillNeeded(this, Setup.storageNeeded(this)))), 15, RED);
+            button(body, getString(R.string.retry), v -> {
+                Setup.forgetRoom();
+                render();
+            });
         } else {
             boolean started = FirmwareDownload.have(this) > 0;
             button(body, getString(started ? R.string.firmware_resume : R.string.firmware_download), v -> {

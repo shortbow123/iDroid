@@ -6,18 +6,25 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.StatFs;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -191,8 +198,105 @@ final class Setup {
     }
 
     private static boolean storageOk(Context c, long needed) {
-        return Kernel.hasFirmware(c) || freeStorage(c) >= needed
+        return Kernel.hasFirmware(c) || room(c) >= needed
                 || new File(Kernel.home(c), "setup-ignore-space").exists();
+    }
+
+    // ---- what the install has written so far ----
+
+    /**
+     * The install unpacks into files/root.new (FirmwareInstall.staging), tens of GB that come
+     * out of the free storage while it runs, and stay there when it stops or fails part way.
+     * They are this installation's own, and fwprep install removes them before it writes
+     * anything, so they count as room: without them a check made during the install (the
+     * guide's Back, or the app opened again) finds less room than the install started with.
+     * Measured in the background (a tree of many thousand files), with the free storage
+     * read just before, so that what is written while the tree is walked is not missed.
+     */
+    private static final class Room {
+        final long free, staged, at;
+
+        Room(long free, long staged, long at) {
+            this.free = free;
+            this.staged = staged;
+            this.at = at;
+        }
+    }
+
+    /** How long a measure stands for: the guide renders again right after it. */
+    private static final long ROOM_FRESH_MS = 10_000;
+    private static volatile Room room;
+    private static boolean measuring;  // main thread
+    private static final List<Runnable> measured = new ArrayList<>();  // main thread
+
+    /** Free storage, plus what files/root.new holds if that is measured (else nothing of it). */
+    static long room(Context c) {
+        if (!FirmwareInstall.staging(c).exists()) return freeStorage(c);
+        Room r = room;
+        if (r != null && SystemClock.elapsedRealtime() - r.at < ROOM_FRESH_MS) return r.free + r.staged;
+        return freeStorage(c);
+    }
+
+    /** Measure again at the next check (the user freed some space and checks again). */
+    static void forgetRoom() {
+        room = null;
+    }
+
+    /** Of `needed`, what the free storage has to give: the rest is in files/root.new. */
+    static long stillNeeded(Context c, long needed) {
+        return Math.max(0L, needed - (room(c) - freeStorage(c)));
+    }
+
+    /**
+     * Whether room() is ready on the main thread: there is no files/root.new, or it was just
+     * measured. If not, measures it in the background and runs `then` on the main thread.
+     */
+    static boolean roomKnown(Context c, Runnable then) {
+        final File staging = FirmwareInstall.staging(c);
+        if (!staging.exists()) return true;
+        Room r = room;
+        if (r != null && SystemClock.elapsedRealtime() - r.at < ROOM_FRESH_MS) return true;
+        if (then != null) measured.add(then);
+        if (measuring) return false;
+        measuring = true;
+        final Context app = c.getApplicationContext();
+        final Handler main = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            long free = freeStorage(app), staged = diskUsage(staging);
+            main.post(() -> {
+                room = new Room(free, staged, SystemClock.elapsedRealtime());
+                measuring = false;
+                List<Runnable> all = new ArrayList<>(measured);
+                measured.clear();
+                for (Runnable run : all) run.run();
+            });
+        }, "storage measure").start();
+        return false;
+    }
+
+    /** The blocks a tree takes (as du counts: a file with several links once, links not followed). */
+    static long diskUsage(File top) {
+        long n = 0;
+        HashSet<Long> linked = new HashSet<>();
+        ArrayDeque<File> todo = new ArrayDeque<>();
+        todo.add(top);
+        while (!todo.isEmpty()) {
+            File f = todo.poll();
+            StructStat st;
+            try {
+                st = Os.lstat(f.getPath());
+            } catch (ErrnoException e) {
+                continue;  // removed while walked
+            }
+            boolean dir = OsConstants.S_ISDIR(st.st_mode);
+            if (!dir && st.st_nlink > 1 && !linked.add(st.st_ino)) continue;
+            n += st.st_blocks * 512;
+            if (dir) {
+                String[] names = f.list();
+                if (names != null) for (String name : names) todo.add(new File(f, name));
+            }
+        }
+        return n;
     }
 
     // ---- what would stop iOS ----
