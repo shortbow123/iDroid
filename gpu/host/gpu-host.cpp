@@ -316,6 +316,15 @@ struct Client {
   std::map<uint64_t, std::pair<uint64_t, uint64_t>> calls_noted;  // op << 32 | selector -> count, microseconds
   std::map<uint32_t, uint64_t> submits_noted;  // -v: a Submit's message type -> count
   uint64_t refusal_cache_hits = 0;             // -v: cached pipeline refusals answered without posting
+  // Its pipeline creates the device refused, by Host::pipeline_refusal_key: the refusal and when
+  // it came (guarded by Host::lock_). Its own, as the library obj_ids in the keys are: a later
+  // client in the same context slot may name other libraries by the same ids.
+  struct RefusedPipeline {
+    std::vector<uint8_t> reply;
+    std::chrono::steady_clock::time_point at;
+  };
+  std::unordered_map<std::string, RefusedPipeline> refused_pipelines;
+  size_t refused_bytes = 0;  // the keys' and replies' bytes in refused_pipelines
   std::chrono::steady_clock::time_point calls_since;
   // And what was in the command buffers it posted meanwhile: encoders by kind, draws, bytes.
   uint64_t posted_buffers = 0, posted_bytes = 0, passes = 0, computes = 0, blits = 0, draws = 0, dispatches = 0;
@@ -987,41 +996,49 @@ class Host {
     if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
   }
 
-  // A pipeline create's identity, for refused_pipelines_: its type, the libraries its
-  // functions come from (the client's own obj_ids for them, stable across its retries), and
-  // everything from the first name offset on - the descriptor proper and the message tail
-  // (names, constants, layouts). Excluded: the header and the new pipeline's obj_id, which
-  // the client picks afresh for every attempt. False for layouts this does not know (mesh).
-  bool pipeline_refusal_key(uint32_t type, const uint8_t* message, uint64_t size, uint64_t* key) {
-    size_t skip;
-    if (type == RGFX_CMD_RENDER_PIPELINE_CREATE && size >= sizeof(RgfxRenderPipelineCreate))
-      skip = offsetof(RgfxRenderPipelineCreate, vertex_name_offset);
-    else if (type == RGFX_CMD_COMPUTE_PIPELINE_CREATE && size >= sizeof(RgfxComputePipelineCreate))
-      skip = offsetof(RgfxComputePipelineCreate, name_offset);
-    else
-      return false;
-    if (size <= skip) return false;
-    uint64_t h = 1469598103934665603ull;
-    auto mix = [&h](const uint8_t* p, size_t n) {
-      for (size_t i = 0; i < n; ++i) {
-        h ^= p[i];
-        h *= 1099511628211ull;
-      }
+  // A pipeline create's identity, for its client's refused_pipelines: its type and every byte
+  // after the new pipeline's obj_id - the libraries its functions come from (the client's own
+  // obj_ids, which a context never gives to another object), the descriptor proper and the
+  // message's tail (names, constants, layouts, linked functions, dynamic libraries). The header
+  // (its seqno) and the obj_id are left out: the client picks them afresh for every attempt.
+  // The bytes themselves, not a hash of them, so two different creates never share an entry.
+  static std::string pipeline_refusal_key(uint32_t type, const uint8_t* message, uint64_t size) {
+    const size_t skip = sizeof(RgfxMsgHeader) + sizeof(uint64_t);
+    std::string key(reinterpret_cast<const char*>(&type), sizeof type);
+    if (size > skip) key.append(reinterpret_cast<const char*>(message) + skip, static_cast<size_t>(size - skip));
+    return key;
+  }
+
+  // Drops one of `c`'s cached refusals (lock_ held).
+  static void forget_refusal(Client& c, std::unordered_map<std::string, Client::RefusedPipeline>::iterator it) {
+    c.refused_bytes -= it->first.size() + it->second.reply.size();
+    c.refused_pipelines.erase(it);
+  }
+
+  // Keeps the device's refusal `reply` of `c`'s create `key` (lock_ held). At either bound the
+  // expired entries go first, then, where that is not room enough, all of them.
+  static void remember_refusal(Client& c, std::string key, const std::vector<uint8_t>& reply) {
+    const auto now = std::chrono::steady_clock::now();
+    const size_t bytes = key.size() + reply.size();
+    if (bytes > kRefusalCacheBytes) return;
+    auto it = c.refused_pipelines.find(key);
+    if (it != c.refused_pipelines.end()) forget_refusal(c, it);
+    auto full = [&] {
+      return c.refused_pipelines.size() >= kRefusalCacheEntries || c.refused_bytes + bytes > kRefusalCacheBytes;
     };
-    mix(reinterpret_cast<const uint8_t*>(&type), sizeof type);
-    if (type == RGFX_CMD_RENDER_PIPELINE_CREATE) {
-      RgfxRenderPipelineCreate m;
-      memcpy(&m, message, sizeof m);
-      mix(reinterpret_cast<const uint8_t*>(&m.vertex_library_obj_id), sizeof m.vertex_library_obj_id);
-      mix(reinterpret_cast<const uint8_t*>(&m.fragment_library_obj_id), sizeof m.fragment_library_obj_id);
-    } else {
-      RgfxComputePipelineCreate m;
-      memcpy(&m, message, sizeof m);
-      mix(reinterpret_cast<const uint8_t*>(&m.function_library_obj_id), sizeof m.function_library_obj_id);
+    if (full()) {
+      for (it = c.refused_pipelines.begin(); it != c.refused_pipelines.end();) {
+        auto next = std::next(it);
+        if (now - it->second.at >= kRefusalCacheTtl) forget_refusal(c, it);
+        it = next;
+      }
+      if (full()) {
+        c.refused_pipelines.clear();
+        c.refused_bytes = 0;
+      }
     }
-    mix(message + skip, static_cast<size_t>(size - skip));
-    *key = h ? h : 1;
-    return true;
+    c.refused_bytes += bytes;
+    c.refused_pipelines.emplace(std::move(key), Client::RefusedPipeline{reply, now});
   }
 
   // A pipeline the device would not make: what draws with it stays blank or garbled (a
@@ -1534,23 +1551,24 @@ class Host {
             return kIOReturnSuccess;
           }
         }
-        // A pipeline create the device has recently refused: answer from the cache with a
-        // fresh seqno and the current pipeline's obj_id, without posting it for translation
-        // again. Entries expire after kRefusalCacheTtl so a transient refusal (e.g. sampler
-        // index exhaustion) can recover once capacity returns.
-        uint64_t refusal_key = 0;
-        if (rgfxSubmitIsPipelineCreate(type) &&
-            pipeline_refusal_key(type, struct_in, size, &refusal_key)) {
+        // A pipeline create the device has recently refused, made again by the same client:
+        // answered from the cache with a fresh seqno and the current pipeline's obj_id, which is
+        // all a fresh refusal differs in (the runtime's refused_reflection), without posting it
+        // for translation again. Entries expire after kRefusalCacheTtl, so a refusal that
+        // came of the device's passing state is asked of the device again.
+        std::string refusal_key;
+        if (rgfxSubmitIsPipelineCreate(type)) {
+          refusal_key = pipeline_refusal_key(type, struct_in, size);
           std::vector<uint8_t> cached;
           {
             std::lock_guard<std::mutex> hold(lock_);
-            auto it = refused_pipelines_.find(refusal_key);
-            if (it != refused_pipelines_.end()) {
+            auto it = c.refused_pipelines.find(refusal_key);
+            if (it != c.refused_pipelines.end()) {
               if (std::chrono::steady_clock::now() - it->second.at < kRefusalCacheTtl) {
                 cached = it->second.reply;
                 if (g_verbose) c.refusal_cache_hits++;
               } else {
-                refused_pipelines_.erase(it);
+                forget_refusal(c, it);
               }
             }
           }
@@ -1629,15 +1647,9 @@ class Host {
             memcpy(&reflection, reply.data(), sizeof reflection);
             if (reflection.status != RGFX_PIPELINE_OK) {
               pipeline_refused(c.name, type, struct_in, size, reflection.status);
-              if (refusal_key) {
+              if (!refusal_key.empty()) {
                 std::lock_guard<std::mutex> hold(lock_);
-                const auto now = std::chrono::steady_clock::now();
-                if (refused_pipelines_.size() >= 512) {
-                  for (auto it = refused_pipelines_.begin(); it != refused_pipelines_.end();)
-                    it = (now - it->second.at >= kRefusalCacheTtl) ? refused_pipelines_.erase(it) : ++it;
-                  if (refused_pipelines_.size() >= 512) refused_pipelines_.clear();
-                }
-                refused_pipelines_[refusal_key] = {reply, now};
+                remember_refusal(c, std::move(refusal_key), reply);
               }
             }
           }
@@ -2948,15 +2960,13 @@ class Host {
   std::condition_variable queues_changed_;   // Queue completion / teardown (surface_lock)
   std::condition_variable events_changed_;   // events_ (display_wait)
   std::map<uint64_t, Waiter> waiters_;
-  // Pipeline creates the device refused, by pipeline_refusal_key below: the reflection reply
-  // bytes plus insertion time, replayed with a fresh seqno and current obj_id until
-  // kRefusalCacheTtl elapses (so transient refusals such as sampler-index exhaustion recover).
-  struct RefusedPipeline {
-    std::vector<uint8_t> reply;
-    std::chrono::steady_clock::time_point at;
-  };
+  // How long a client's refused pipeline create is answered from its cache: long enough that a
+  // client retrying hundreds of distinct refused creates (cameracaptured) translates each once
+  // in that time, short enough that a refusal of passing cause stops being answered.
   static constexpr auto kRefusalCacheTtl = std::chrono::seconds(30);
-  std::unordered_map<uint64_t, RefusedPipeline> refused_pipelines_;
+  // And how much each client's cache holds, at most: entries, and their bytes.
+  static constexpr size_t kRefusalCacheEntries = 512;
+  static constexpr size_t kRefusalCacheBytes = size_t{1} << 20;
   std::map<uint64_t, std::unique_ptr<Client>> clients_;
   uint64_t client_ids_ = 0;
   RgfxContextSlots slots_ = kRgfxContextSlotsEmpty;
