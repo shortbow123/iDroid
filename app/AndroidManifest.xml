@@ -23,6 +23,11 @@
     <!-- Android's wallpaper as iOS's (Wallpaper), where the settings say so: before Android 13
          an app may read the wallpaper with this; from 13 on it may not, and a picture is chosen. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Where the phone is, for iOS's Location Services (LocationLink), while iDroid is in
+         front: asked only when the settings' Location switch is turned on, never in the
+         background. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
     <application
         android:label="iDroid"

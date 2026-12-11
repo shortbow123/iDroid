@@ -37,7 +37,7 @@ if [ -x "$CXX" ]; then
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     tests/host/iflisttest.cpp kernel/iflist.cpp -o build/host/iflisttest
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
-    tests/host/torchtest.cpp kernel/torch.cpp kernel/hostlink.cpp kernel/shm.cpp -o build/host/torchtest
+    tests/host/torchtest.cpp kernel/torch.cpp kernel/hostlink.cpp kernel/sensors.cpp kernel/shm.cpp -o build/host/torchtest
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     tests/host/machotest.cpp -o build/host/machotest
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \

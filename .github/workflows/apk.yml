@@ -1,5 +1,5 @@
 # Builds the Android app with every part (ikernel, fwprep, the GPU path, the speaker's driver,
-# the IPA installer, DNS bridge and wallpaper daemon) on a Mac, as scripts/build-*.sh do by hand, and keeps it as the run's
+# the IPA installer, DNS bridge, wallpaper and location daemons) on a Mac, as scripts/build-*.sh do by hand, and keeps it as the run's
 # artifact. A tag v* also puts it on that tag's release: a release made here is the latest at
 # once (not a pre-release), which the app's check for new versions offers (UpdateCheck.java).
 #
@@ -122,13 +122,14 @@ jobs:
 
       - name: ikernel
         run: scripts/build.sh
-      - name: Camera provider, speaker driver, IPA installer, DNS bridge and wallpaper daemon (iOS)
+      - name: Camera provider, speaker driver, IPA installer, DNS bridge, wallpaper and location daemons (iOS)
         run: |
           scripts/build-camera.sh
           scripts/build-audio.sh
           scripts/build-installer.sh
           scripts/build-dns.sh
           scripts/build-wallpaper.sh
+          scripts/build-location.sh
       - name: GPU library, Metal bundle, host
         env:
           BUNDLE: ${{ steps.bundle.outputs.cache-hit != 'true' && 'bundle' || '' }}

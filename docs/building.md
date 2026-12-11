@@ -35,6 +35,7 @@ scripts/build-audio.sh      # the speaker's driver      -> build/guest-audio
 scripts/build-dns.sh        # DNS for Network.framework -> build/guest-dns
 scripts/build-installer.sh  # the IPA installer         -> build/guest-installer
 scripts/build-wallpaper.sh  # the wallpaper daemon      -> build/guest-wallpaper
+scripts/build-location.sh   # the location daemon       -> build/guest-location
 scripts/build-apk.sh        # the Android app           -> build/apk/idroid.apk
 ```
 
@@ -53,6 +54,7 @@ scripts/build-audio.sh
 scripts/build-dns.sh
 scripts/build-installer.sh
 scripts/build-wallpaper.sh
+scripts/build-location.sh
 scripts/build-apk.sh
 ```
 

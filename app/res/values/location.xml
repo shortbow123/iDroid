@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="location_title">Location</string>
+    <string name="location_on">On · iOS gets the phone\'s location while iDroid is open</string>
+    <string name="location_off">Off · iOS has no location</string>
+    <string name="location_denied">On, but Android\'s location permission is off. Tap to turn off.</string>
+    <string name="location_footer">Turning this on asks Android for location access. Your location goes only to the iOS running here, and only while iDroid is in front.</string>
+</resources>

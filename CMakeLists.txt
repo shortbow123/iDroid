@@ -45,6 +45,7 @@ add_executable(ikernel
   kernel/iokit.cpp
   kernel/battery.cpp
   kernel/torch.cpp
+  kernel/sensors.cpp
   kernel/hostlink.cpp
   kernel/threads.cpp
   kernel/kevent.cpp

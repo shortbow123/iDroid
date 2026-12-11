@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="location_title">位置</string>
+    <string name="location_on">开 · iDroid 打开时，iOS 使用手机的位置</string>
+    <string name="location_off">关 · iOS 没有位置</string>
+    <string name="location_denied">已开启，但 Android 的位置权限已关闭。点按以关闭。</string>
+    <string name="location_footer">开启后会向 Android 请求位置权限。位置只发送给这里运行的 iOS，且只在 iDroid 位于前台时发送。</string>
+</resources>

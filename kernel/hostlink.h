@@ -61,6 +61,12 @@
 // battery once (MobileGestalt's gas-gauge-battery, from BatteryInstalled), so the first
 // reading must come before them.
 //
+// The battery link also carries 40-byte location fixes (kernel/sensors.h) when they update:
+//   u32 'IDLC', f64 latitude, f64 longitude (degrees, WGS 84), f32 altitude (m, NaN: not
+//   known), f32 horizontal accuracy (m), f32 vertical accuracy, f32 speed (m/s),
+//   f32 course (degrees; each of the last three < 0: not known).
+// An ikernel that does not know a record's magic ends the connection; the app connects again.
+//
 // The camera LED torch uses a second Unix socket in the Android app's private directory
 // (--torch-socket, served from the first process). Client (Android's TorchLink) to server,
 // 16-byte status records: u32 'IDTS', u32 flags (bit 0 available, bit 1 on, bit 2 has flash,

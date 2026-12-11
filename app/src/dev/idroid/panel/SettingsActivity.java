@@ -61,6 +61,11 @@ public final class SettingsActivity extends Activity {
         diagnostics.pause();
         super.onStop();
     }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (LocationLink.settle(this) && page == Page.MAIN) render();  // back from Android's permission dialog
+    }
     private boolean checking, collecting;
 
     @Override
@@ -209,6 +214,19 @@ public final class SettingsActivity extends Activity {
                     v -> chooseDisplay(prefs, display, false));
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
+        }
+        if (current.ios()) {
+            // Off by default; Android's permission is asked for only when it is turned on.
+            boolean on = LocationLink.optedIn(this);
+            LinearLayout location = group(null);
+            ui.switchRow(location, getString(R.string.location_title),
+                    getString(!on ? R.string.location_off
+                            : LocationLink.granted(this) ? R.string.location_on : R.string.location_denied), on,
+                    (button, checked) -> {
+                        LocationLink.setOn(this, checked);
+                        button.post(this::render);  // (not inside the switch's own callback)
+                    });
+            ui.footer(location, getString(R.string.location_footer));
         }
         g = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);
