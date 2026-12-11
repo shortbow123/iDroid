@@ -114,7 +114,7 @@ func TestDNSJob(t *testing.T) {
 // back, without a firmware install. v7 is the stamp an installed root carries today, the one
 // the eager chronod job has to reach.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v8\n", ""} {
 		repruneOldRoot(t, stamp)
 	}
 }
@@ -469,5 +469,66 @@ func TestSharingdServesTheShareSheet(t *testing.T) {
 	}
 	if _, off := disabled["com.apple.sharingd"]; off {
 		t.Error("sharingd still disabled on a root that had it so")
+	}
+}
+
+// A root an older fwprep pruned (stamp v8, sharingd taken out of the cache and disabled) gets
+// sharingd's job back from launchd.plist.orig on the next `fwprep job`, on demand: its Mach
+// services registered, so the share sheet's lookup starts it, but nothing that starts it at boot.
+func TestSharingdJobComesBackOnDemand(t *testing.T) {
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
+	for _, d := range []string{xpc, db} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const key = "/System/Library/LaunchDaemons/com.apple.sharingd.plist"
+	const service = "com.apple.sharing.sharesheet"
+	cache := filepath.Join(xpc, "launchd.plist")
+	if err := writePlist(cache+".orig", map[string]any{"LaunchDaemons": map[string]any{key: map[string]any{
+		"Label": "com.apple.sharingd", "Program": "/usr/libexec/sharingd",
+		"RunAtLoad": true, "KeepAlive": true,
+		"LaunchEvents": map[string]any{"com.apple.notifyd.matching": map[string]any{}},
+		"MachServices": map[string]any{service: true}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xpc, ".launchd.pruned"), []byte("p1-2-v8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(filepath.Join(db, "disabled.plist"), map[string]any{"com.apple.sharingd": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobCmd([]string{"-root", root}); err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	raw, _ := os.ReadFile(cache)
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	job, ok := doc["LaunchDaemons"].(map[string]any)[key].(map[string]any)
+	if !ok {
+		t.Fatal("sharingd job missing from launchd.plist")
+	}
+	if services, _ := job["MachServices"].(map[string]any); services[service] != true {
+		t.Errorf("sharingd Mach services = %#v, want %s", job["MachServices"], service)
+	}
+	for _, k := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
+		if _, ok := job[k]; ok {
+			t.Errorf("sharingd keeps %s: it should start on demand only", k)
+		}
+	}
+	var disabled map[string]any
+	raw, _ = os.ReadFile(filepath.Join(db, "disabled.plist"))
+	if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, off := disabled["com.apple.sharingd"]; off {
+		t.Error("sharingd still in disabled.plist")
 	}
 }

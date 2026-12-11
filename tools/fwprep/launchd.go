@@ -277,7 +277,9 @@ var launchdDisabledLabels = []string{
 //	socket launchd makes for it, and without it a new name is not kept.
 //	com.apple.sharingd: it also serves the share sheet's activity list (the Mach service
 //	com.apple.sharing.sharesheet). Without it every app's share sheet presents empty: its
-//	chrome is UIKit's, and the lookup of the service fails (issue #471).
+//	chrome is UIKit's, and the lookup of the service fails (issue #471). It starts on demand
+//	only, like the other pruned jobs (no RunAtLoad, KeepAlive or LaunchEvents): the first
+//	share sheet starts it, not the boot.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
