@@ -28,9 +28,11 @@ const char* exe_name(const char* path) {
 
 time_t g_start = time(nullptr);
 
+// The answer into the caller's buffer of cap bytes, as XNU's copyout: EFAULT where the
+// buffer is not the guest's.
 Sys copy_out(uint64_t buf, uint64_t cap, const void* src, size_t len) {
   if (cap < len) return Sys::fail(d::ENOMEM_);
-  memcpy(reinterpret_cast<void*>(buf), src, len);
+  if (!trap::copy_out(buf, src, len)) return Sys::fail(d::EFAULT_);
   return Sys::ok(len);
 }
 
@@ -106,9 +108,8 @@ Sys proc_info(Ctx&, const uint64_t* a) {
         }
         case 11: {  // PROC_PIDPATHINFO: copies the NUL-terminated path and returns 0
           size_t len = strlen(target_path) + 1;
-          if (cap < len) return Sys::fail(d::ENOMEM_);
-          memcpy(reinterpret_cast<void*>(buf), target_path, len);
-          return Sys::ok(0);
+          Sys r = copy_out(buf, cap, target_path, len);
+          return r.err ? r : Sys::ok(0);
         }
         case 18: {  // PROC_PIDT_BSDINFOWITHUNIQID: proc_bsdinfo + proc_uniqidentifierinfo
           uint8_t b[192] = {};
@@ -156,8 +157,8 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       static const uint32_t kSizes[7] = {96, 144, 160, 248, 296, 304, 464};
       if (flavor < 0 || flavor > 6) return Sys::fail(d::EINVAL_);
       if (!proc::path_of(pid, nullptr, 0)) return Sys::fail(d::ESRCH_);
-      memset(reinterpret_cast<void*>(buf), 0, kSizes[flavor]);
-      return Sys::ok();
+      static const uint8_t kZeroes[464] = {};
+      return trap::copy_out(buf, kZeroes, kSizes[flavor]) ? Sys::ok() : Sys::fail(d::EFAULT_);
     }
     case 5:   // SETCONTROL
     case 8:   // DIRTYCONTROL

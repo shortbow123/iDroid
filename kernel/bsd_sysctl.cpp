@@ -197,7 +197,7 @@ Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp) {
   }
   if (!oldlenp) return Sys::ok();
   uint64_t cap;
-  memcpy(&cap, reinterpret_cast<void*>(oldlenp), 8);
+  if (!copy_in(&cap, oldlenp, 8)) return Sys::fail(d::EFAULT_);
   // XNU's sysctl_io_number: a 64-bit number read into an int when it fits in one
   // (getpagesize reads hw.pagesize that way).
   if (v.type == T::kI64 && oldp && cap == 4 && v.i == static_cast<int64_t>(i32v)) {
@@ -207,14 +207,15 @@ Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp) {
   if (oldp) {
     if (cap < len && v.type != T::kStr) return Sys::fail(d::ENOMEM_);
     size_t n = cap < len ? cap : len;
-    memcpy(reinterpret_cast<void*>(oldp), src, n);
+    if (!copy_out(oldp, src, n)) return Sys::fail(d::EFAULT_);
     if (cap < len) {
-      memcpy(reinterpret_cast<void*>(oldlenp), &n, 8);
+      uint64_t l = n;
+      if (!copy_out(oldlenp, &l, 8)) return Sys::fail(d::EFAULT_);
       return Sys::fail(d::ENOMEM_);
     }
   }
   uint64_t l = len;
-  memcpy(reinterpret_cast<void*>(oldlenp), &l, 8);
+  if (!copy_out(oldlenp, &l, 8)) return Sys::fail(d::EFAULT_);
   return Sys::ok();
 }
 
@@ -236,13 +237,13 @@ Dyn* dyn_find(const char* n, size_t len) {
 Sys dyn_read(const Dyn& dv, uint64_t oldp, uint64_t oldlenp) {
   if (!oldlenp) return Sys::ok();
   uint64_t cap;
-  memcpy(&cap, reinterpret_cast<void*>(oldlenp), 8);
+  if (!copy_in(&cap, oldlenp, 8)) return Sys::fail(d::EFAULT_);
   if (oldp) {
     if (cap < dv.len) return Sys::fail(d::ENOMEM_);
-    memcpy(reinterpret_cast<void*>(oldp), dv.val, dv.len);
+    if (!copy_out(oldp, dv.val, dv.len)) return Sys::fail(d::EFAULT_);
   }
   uint64_t l = dv.len;
-  memcpy(reinterpret_cast<void*>(oldlenp), &l, 8);
+  if (!copy_out(oldlenp, &l, 8)) return Sys::fail(d::EFAULT_);
   return Sys::ok();
 }
 
@@ -260,9 +261,23 @@ bool copy_in(void* dst, uint64_t src, size_t n) {
 
 bool copy_out(uint64_t dst, const void* src, size_t n) {
   if (!vm::range_in_guest(dst, n)) return false;
-  iovec local{const_cast<void*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
-  auto write = [&] { return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n); };
-  return write() || (memobj::prepare_write(dst, n) && write());
+  // A page that refuses the write is retried where a guest store would have been: after a
+  // CoW guard is lifted (prepare_write), or once make_shareable lets go of a range it holds
+  // read-only (write_held). The bytes before it are not written again.
+  size_t off = 0;
+  for (int retries = 0; off < n;) {
+    iovec local{const_cast<uint8_t*>(static_cast<const uint8_t*>(src)) + off, n - off};
+    iovec remote{reinterpret_cast<void*>(dst + off), n - off};
+    ssize_t got = process_vm_writev(getpid(), &local, 1, &remote, 1, 0);
+    if (got > 0) {
+      off += static_cast<size_t>(got);
+      retries = 0;
+      continue;
+    }
+    if (retries++ < 3 && (memobj::prepare_write(dst + off, n - off) || vm::write_held(dst + off))) continue;
+    return false;
+  }
+  return true;
 }
 
 namespace {
@@ -335,18 +350,23 @@ Sys kern_proc_pid(int32_t pid, uint64_t oldp, uint64_t oldlenp) {
 // sysctl(int* name, u_int namelen, void* oldp, size_t* oldlenp, void* newp, size_t newlen)
 Sys sysctl(Ctx&, const uint64_t* a) {
   if (!g_boottime.sec) g_boottime.sec = time(nullptr) - 60;
-  const int* name = reinterpret_cast<const int*>(a[0]);
+  // The name and every value are copied in and out as XNU's copyin/copyout: a bad address
+  // is EFAULT for the caller. The name is at most CTL_MAXNAME (12) components.
   unsigned n = static_cast<unsigned>(a[1]);
+  if (n > 12) return Sys::fail(d::EINVAL_);
+  int name[12] = {};
+  if (n && !copy_in(name, a[0], n * sizeof name[0])) return Sys::fail(d::EFAULT_);
   if (n >= 2 && name[0] == 0 && name[1] == 3) {
     // sysctl.name2oid: newp = name, oldp = int[]
-    const char* nm = reinterpret_cast<const char*>(a[4]);
+    char nm[1024];  // MAXPATHLEN: XNU's name2oid takes no longer name (ENAMETOOLONG)
     size_t nl = a[5];
+    if (nl >= sizeof nm) return Sys::fail(d::ENAMETOOLONG_);
+    if (!copy_in(nm, a[4], nl)) return Sys::fail(d::EFAULT_);
     while (nl && nm[nl - 1] == 0) --nl;
     if (nl == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, nl)) {
       int oid = kResolve4Oid;
-      memcpy(reinterpret_cast<void*>(a[2]), &oid, 4);
       uint64_t l = 4;
-      memcpy(reinterpret_cast<void*>(a[3]), &l, 8);
+      if (!copy_out(a[2], &oid, 4) || !copy_out(a[3], &l, 8)) return Sys::fail(d::EFAULT_);
       return Sys::ok();
     }
     const Entry* e = by_name(nm, nl);
@@ -361,9 +381,8 @@ Sys sysctl(Ctx&, const uint64_t* a) {
       }
       if (dv) {
         int oid = kDynBase + static_cast<int>(dv - g_dyn);
-        memcpy(reinterpret_cast<void*>(a[2]), &oid, 4);
         uint64_t l = 4;
-        memcpy(reinterpret_cast<void*>(a[3]), &l, 8);
+        if (!copy_out(a[2], &oid, 4) || !copy_out(a[3], &l, 8)) return Sys::fail(d::EFAULT_);
         ILOG(kMissing, "sysctl name2oid %.*s (unknown: settable)", static_cast<int>(nl), nm);
         return Sys::ok();
       }
@@ -376,17 +395,17 @@ Sys sysctl(Ctx&, const uint64_t* a) {
     unsigned on = e->oid[0] ? 2 : 1;
     if (e->oid[0]) { oid[0] = e->oid[0]; oid[1] = e->oid[1]; }
     else oid[0] = kSyntheticBase + static_cast<int>(e - kEntries);
-    memcpy(reinterpret_cast<void*>(a[2]), oid, on * 4);
     uint64_t l = on * 4;
-    memcpy(reinterpret_cast<void*>(a[3]), &l, 8);
+    if (!copy_out(a[2], oid, on * 4) || !copy_out(a[3], &l, 8)) return Sys::fail(d::EFAULT_);
     return Sys::ok();
   }
   if (n == 1 && name[0] == kResolve4Oid) return resolve4(a);
   if (n == 1 && name[0] >= kDynBase && name[0] < kDynBase + g_ndyn) {
     Dyn& dv = g_dyn[name[0] - kDynBase];
     if (a[4]) {
-      dv.len = static_cast<uint32_t>(a[5] < sizeof dv.val ? a[5] : sizeof dv.val);
-      memcpy(dv.val, reinterpret_cast<void*>(a[4]), dv.len);
+      uint32_t len = static_cast<uint32_t>(a[5] < sizeof dv.val ? a[5] : sizeof dv.val);
+      if (!copy_in(dv.val, a[4], len)) return Sys::fail(d::EFAULT_);
+      dv.len = len;
       dv.set = true;
       return Sys::ok();
     }
@@ -404,7 +423,8 @@ Sys sysctl(Ctx&, const uint64_t* a) {
       return kern_proc_pid(name[3], a[2], a[3]);
     if (n >= 2 && name[0] == 1 && name[1] == 14) {  // KERN_PROC: no process list yet
       ILOG(kMissing, "sysctl kern.proc %d", n > 2 ? name[2] : -1);
-      if (a[3]) { uint64_t z = 0; memcpy(reinterpret_cast<void*>(a[3]), &z, 8); }
+      uint64_t z = 0;
+      if (a[3] && !copy_out(a[3], &z, 8)) return Sys::fail(d::EFAULT_);
       return Sys::ok();
     }
     ILOG(kMissing, "sysctl oid %d.%d (%u)", n > 0 ? name[0] : -1, n > 1 ? name[1] : -1, n);
@@ -417,7 +437,10 @@ Sys sysctl(Ctx&, const uint64_t* a) {
 // sysctlbyname(const char* name, size_t namelen, void* oldp, size_t* oldlenp, void* newp, size_t newlen)
 Sys sysctlbyname(Ctx&, const uint64_t* a) {
   if (!g_boottime.sec) g_boottime.sec = time(nullptr) - 60;
-  const char* nm = reinterpret_cast<const char*>(a[0]);
+  // The name is copied in, at most MAXPATHLEN long as XNU's sysctlbyname takes it.
+  char nm[1024];
+  if (a[1] >= sizeof nm) return Sys::fail(d::ENAMETOOLONG_);
+  if (!copy_in(nm, a[0], a[1])) return Sys::fail(d::EFAULT_);
   if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
@@ -429,8 +452,9 @@ Sys sysctlbyname(Ctx&, const uint64_t* a) {
         dv->name[a[1]] = 0;
       }
       if (dv) {
-        dv->len = static_cast<uint32_t>(a[5] < sizeof dv->val ? a[5] : sizeof dv->val);
-        memcpy(dv->val, reinterpret_cast<void*>(a[4]), dv->len);
+        uint32_t len = static_cast<uint32_t>(a[5] < sizeof dv->val ? a[5] : sizeof dv->val);
+        if (!copy_in(dv->val, a[4], len)) return Sys::fail(d::EFAULT_);
+        dv->len = len;
         dv->set = true;
       }
       ILOG(kMissing, "sysctlbyname %.*s set (kept)", static_cast<int>(a[1]), nm);
