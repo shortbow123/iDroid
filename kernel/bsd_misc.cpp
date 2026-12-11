@@ -117,7 +117,14 @@ Sys fileport_makeport(int fd, uint64_t name_out) {
     t->f[idx] = {static_cast<int32_t>(getpid()), keep};
   }
   uint32_t name = ipc::kobject_port(mig::Kobj::kFileport, idx);
-  return copy_out(name_out, &name, 4) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
+  if (copy_out(name_out, &name, 4)) return Sys::ok(0);
+  // Nobody was told the name: the descriptor kept for it goes, and its place if still ours.
+  {
+    shm::Hold h(t->lock);
+    if (t->f[idx].host_pid == static_cast<int32_t>(getpid()) && t->f[idx].fd == keep) t->f[idx] = {0, -1};
+  }
+  close(keep);
+  return Sys::fail(d::EFAULT_);
 }
 
 Sys fileport_makefd(uint32_t name) {

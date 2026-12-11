@@ -1192,7 +1192,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           memset(rec + len, 0, adv - len);
           uint32_t l32 = static_cast<uint32_t>(adv);
           memcpy(rec, &l32, 4);
-          if (!copy_out(a[2] + used, rec, adv)) { *out = Sys::fail(d::EFAULT_); return true; }
+          if (!copy_out(a[2] + used, rec, adv)) {
+            // The entries already given stand, and the directory is left at the one that
+            // could not be: the batch the host read is not skipped.
+            lseek(dfd, pos, SEEK_SET);
+            *out = count ? Sys::ok(count) : Sys::fail(d::EFAULT_);
+            return true;
+          }
           used += adv;
           ++count;
           pos = de->d_off;
