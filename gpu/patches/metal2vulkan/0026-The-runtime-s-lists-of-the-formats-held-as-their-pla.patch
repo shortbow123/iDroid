@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 22:05:36 +0000
+Subject: [PATCH] The runtime's lists of the formats held as their planes name
+ YCBCR8_420_2P
+
+The previous patch holds YCBCR8_420_2P (500) as its R8Unorm and RG8Unorm planes
+(metal::format::plane_formats), and Buffer::new_ycbcr_texture makes it over a surface's two
+planes as it makes the others. The runtime's own lists of those formats, in
+Buffer::new_ycbcr_texture's docs, in Metrics::two_plane_contents's and in the README's known gaps
+of textures, still named four formats; they name YCBCR8_420_2P too. Docs only: nothing a run does
+changes.
+
+iDroid: #193, #430
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B8Tio3VsfAKWAm6T8EHXPn
+Signed-off-by: Claude <noreply@anthropic.com>
+---
+ crates/metal2vulkan-runtime/README.md       | 9 +++++----
+ crates/metal2vulkan-runtime/src/counters.rs | 6 +++---
+ crates/metal2vulkan-runtime/src/texture.rs  | 4 ++--
+ 3 files changed, 10 insertions(+), 9 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 4e2cc60795fcf9135721afdd0b4e8fbb4b372b5c..84d783192048506cb9afe25c36454c31e4060599 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -3064,10 +3064,11 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+   of `CloseRows`: one Vulkan copy region takes no row stride below its width, and one region a
+   row, each at its row's own buffer offset, would build it with no extra copy.
+ - A texture of a two-plane YCbCr format held as its planes (`Buffer::new_ycbcr_texture`:
+-  `YCBCR10_420_2P`, `RGB8_420_2P`, `RGB8_444_2P` and `YCBCR8_444_2P`) is two images over its
+-  surface's bytes, its luma plane at its index's element of set 1 and its chroma plane at the same
+-  element of set 2, each the image `Buffer::new_texture` makes of the plane's own format
+-  (`R16Unorm` and `RG16Unorm`, or `R8Unorm` and `RG8Unorm`) at the plane's start and pitch: in
++  `YCBCR10_420_2P`, `YCBCR8_420_2P`, `RGB8_420_2P`, `RGB8_444_2P` and `YCBCR8_444_2P`) is two
++  images over its surface's bytes, its luma plane at its index's element of set 1 and its chroma
++  plane at the same element of set 2, each the image `Buffer::new_texture` makes of the plane's
++  own format (`R16Unorm` and `RG16Unorm`, or `R8Unorm` and `RG8Unorm`) at the plane's start and
++  pitch: in
+   place where the device's linear image lies there, and otherwise that plane's counted copy
+   (`Metrics::over_copies`, of its cause). Only a function lowered for the texture reads its texels
+   as Metal's (`LoweringInputs::two_plane_slots`, `two_plane_handles`, made as the set 2 paragraph
+diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
+index 81e3b176cfbbc3e26445361a08f094fc578173b2..a4a8da438d22d09d3f9dfe0c31fd6744f8f2d423 100644
+--- a/crates/metal2vulkan-runtime/src/counters.rs
++++ b/crates/metal2vulkan-runtime/src/counters.rs
+@@ -3875,9 +3875,9 @@ pub struct Metrics {
+     /// ([`chroma_contents`](Self::chroma_contents)). No Metal counterpart.
+     pub chroma_launches: u64,
+     /// Contents lowered for a texture of a format Metal holds in two planes (`YCBCR10_420_2P`,
+-    /// `RGB8_420_2P`, `RGB8_444_2P`, `YCBCR8_444_2P`, `RGB10A8_2P_XR10`), whose second plane is
+-    /// its element of set 2: a compute or render
+-    /// state's content made at the first dispatch or draw that binds one at a slot its functions
++    /// `YCBCR8_420_2P`, `RGB8_420_2P`, `RGB8_444_2P`, `YCBCR8_444_2P`, `RGB10A8_2P_XR10`), whose
++    /// second plane is its element of set 2: a compute or render state's content made at the first
++    /// dispatch or draw that binds one at a slot its functions
+     /// read, or that may reach one through a handle while one lives on the device
+     /// (`LoweringInputs::two_plane_slots`, `LoweringInputs::two_plane_handles`), each a
+     /// translation and its pipelines' compiles at encode, counted also in
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 0aafd357736cd34855eaae638bd9ffc03252315c..5ada3b266ca5cd2e89494ef6761ab1cbcf1eed5e 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -8488,8 +8488,8 @@ impl Buffer {
+ 
+     /// `newTextureWithDescriptor:iosurface:plane:` of plane 0 of a two-plane YCbCr surface whose
+     /// bytes this buffer holds: a texture of `descriptor`'s format held as its planes
+-    /// (`metal::format::plane_formats`: `YCBCR10_420_2P`, `RGB8_420_2P`, `RGB8_444_2P`,
+-    /// `YCBCR8_444_2P`), at `index` as for
++    /// (`metal::format::plane_formats`: `YCBCR10_420_2P`, `YCBCR8_420_2P`, `RGB8_420_2P`,
++    /// `RGB8_444_2P`, `YCBCR8_444_2P`), at `index` as for
+     /// [`Device::new_texture`]. Its luma plane lies from `planes[0]`'s offset, rows its bytes per
+     /// row apart, one code a texel of `descriptor`'s width and height; its chroma plane from
+     /// `planes[1]`'s, a Cb and a Cr code a texel, half the width and height rounded up for a 4:2:0

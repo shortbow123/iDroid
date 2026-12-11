@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 21:53:07 +0000
+Subject: [PATCH] rt: YCBCR8_420_2P's measured answers named where they were
+ measured, and its '420v' read tested
+
+The previous patch says the conformance case ycbcr-plane-reads measured a YCBCR8_420_2P texture
+over a surface with no matrix reading as BT.601. That case records RGB8_420_2P, RGB8_444_2P and
+YCBCR8_444_2P alone. What is measured of YCBCR8_420_2P is metal2vulkan's bind::ycbcr_convert
+model (an Apple M4 under macOS 27.0.1, '420v' and '420f' surfaces, every 8-bit code, under no
+matrix, BT.601, BT.709 and BT.2020): its reads, and no matrix read as BT.601. ycbcr_conversion's
+docs now cite each format's own measurement, restore what they said of YCBCR8_444_2P, and say
+why YCBCR8_420_2P is built where YCBCR10_420_2P is not: its reads and nearest samples are
+Metal's texels, while its linear samples, filtered a plane at a time and then converted and
+clamped as YCBCR10_420_2P's are, carry the PlaneSampleConversion note and are not recorded
+against Metal's.
+
+The test of the textures over a surface's luma plane made YCBCR8_420_2P over a '420f' surface
+with no matrix alone. It now makes one over a '420v' surface of BT.709 too, whose nearest
+samples it compares with Metal's texels of that range and matrix (the texel helper takes the
+case's range and matrix, not the format, for the coefficients).
+
+iDroid: #193, #430
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B8Tio3VsfAKWAm6T8EHXPn
+Signed-off-by: Claude <noreply@anthropic.com>
+---
+ .../src/rt_platform/buffer.rs                 | 56 ++++++++++++++-----
+ 1 file changed, 42 insertions(+), 14 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index 068b04e809d0dd75bbd8be26f8c3b99e1cee7b39..e36f623705b79fa1fcf723abc1578bce8f065f0d 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -3275,9 +3275,21 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+ /// `'444f'` for 8-bit 4:4:4. The matrix is the surface's
+ /// `kIOSurfaceYCbCrMatrix`: `ITU_R_601_4`, `ITU_R_709_2` and `ITU_R_2020` are rt's BT.601, BT.709
+ /// and BT.2020. `YCBCR8_420_2P` and `YCBCR8_444_2P` textures over a surface with none read as BT.601
+-/// (measured: metal2vulkan's conformance case `ycbcr-plane-reads`, recorded on an Apple M3 Max under
+-/// macOS 27.0.1, reads both with no matrix as BT.601). rt has no value of `SMPTE_240M_1995`,
+-/// `DCI_P3`, `P3_D65` or any other.
++/// (measured: for `YCBCR8_444_2P`, metal2vulkan's conformance case `ycbcr-plane-reads`, recorded on
++/// an Apple M3 Max under macOS 27.0.1, 3 runs, reads one over a `'444f'` surface with no matrix as
++/// rt's BT.601 conversion of full range, bit for bit; for `YCBCR8_420_2P`, metal2vulkan's
++/// `bind::ycbcr_convert` model, measured on an Apple M4 under macOS 27.0.1 over `'420v'` and
++/// `'420f'` surfaces, every 8-bit code, under no matrix, BT.601, BT.709 and BT.2020, which reads
++/// no matrix as BT.601). rt has no value of `SMPTE_240M_1995`, `DCI_P3`, `P3_D65` or any other.
++///
++/// `YCBCR8_420_2P` (500) is built where `YCBCR10_420_2P` is not on what is measured of it: its
++/// reads and nearest samples are Metal's texels (that model's 4:2:0 chroma filter and conversion,
++/// the ones `RGB8_420_2P`'s codes and `YCBCR8_444_2P`'s conversion are recorded for in
++/// `ycbcr-plane-reads`). Its linear samples filter each plane and then convert and clamp, as
++/// `YCBCR10_420_2P`'s do, under rt's `PlaneSampleConversion` note; no case has recorded how far
++/// they land from Metal's. Photos and backboardd ask for it over the `'420f'` surface a full-size
++/// 4:2:0 JPEG decodes into, which drew black while it was unbuilt (as reported in
++/// tiann/iDroid#193 and #430).
+ ///
+ /// A texture of codes reads neither the range nor the matrix (read from code: metal2vulkan's
+ /// `lower::texture::planes` reads them in its conversions alone, and its texel of codes is red
+@@ -4613,7 +4625,7 @@ mod tests {
+ 
+     /// Textures of four of the five two-plane YCbCr formats rt holds as their planes, over plane
+     /// 0 of a 4 x 2 surface a Shared buffer stands for, on the GPU the test holds: `YCBCR8_420_2P`
+-    /// over a `'420f'` surface with no matrix, `RGB8_420_2P`
++    /// over a `'420f'` surface with no matrix and over a `'420v'` one of BT.709, `RGB8_420_2P`
+     /// over a `'420f'` surface, `RGB8_444_2P` over a `'444v'` one of BT.709 and `YCBCR8_444_2P`
+     /// over a `'444f'` one with no matrix. Each is made, answers its descriptor, carries the
+     /// surface's range and matrix in its word, and a kernel's nearest samples read Metal's texels
+@@ -4763,18 +4775,25 @@ mod tests {
+         // Metal's texel of luma code `y` and the chroma pair, packed as `sample_k` packs it: a
+         // format of codes red Cr, green Y and blue Cb; a converted one, each channel `v / 2048`,
+         // `v = clamp((L + kb Cb' + kr Cr' + 2048) >> 12, 0, 2048)` of the channel's `(kb, kr)` of
+-        // the range and matrix (metal2vulkan's `bind::ycbcr_convert`, its coefficients for those
+-        // used here); alpha 1.
+-        let texel = |pf: u64, ten: usize, y: u16| -> u32 {
++        // the range and matrix `conversion` (metal2vulkan's `bind::ycbcr_convert`, its
++        // coefficients for those used here); alpha 1.
++        let texel = |pf: u64, conversion, ten: usize, y: u16| -> u32 {
+             let [cb, cr] = CHROMA[ten];
+             let codes = |r: u16, g: u16, b: u16| {
+                 u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16 | 0xff << 24
+             };
+-            let (full, weights) = match pf {
+-                540 | 542 => return codes(cr, y, cb),
+-                500 | 503 => (true, [(-8, 11483), (-2816, -5850), (14518, 8)]),
+-                // YCBCR10_420_2P over a video-range 'x420' surface of BT.2020, which no case makes
+-                // while it stays unbuilt (`ycbcr_conversion`).
++            if matches!(pf, 540 | 542) {
++                return codes(cr, y, cb);
++            }
++            let (full, weights) = match conversion {
++                (rt::YCbCrRange::Full, rt::YCbCrMatrix::Bt601) => {
++                    (true, [(-8, 11483), (-2816, -5850), (14518, 8)])
++                }
++                (rt::YCbCrRange::Video, rt::YCbCrMatrix::Bt709) => {
++                    (false, [(-1, 14743), (-1753, -4383), (17373, 1)])
++                }
++                // Video range of BT.2020, YCBCR10_420_2P's over an 'x420' surface, which no case
++                // makes while it stays unbuilt (`ycbcr_conversion`).
+                 _ => (false, [(0, 13806), (-1540, -5349), (17614, -1)]),
+             };
+             let u = 2 - 2 * u32::try_from(ten).expect("0 or 1");
+@@ -4804,6 +4823,14 @@ mod tests {
+         let (bt601, bt709) = (rt::YCbCrMatrix::Bt601, rt::YCbCrMatrix::Bt709);
+         let cases = [
+             (500, b"420f", None, (full, bt601), 8, (2, 1)),
++            (
++                500,
++                b"420v",
++                Some(SurfaceMatrix::Itu709),
++                (video, bt709),
++                8,
++                (2, 1),
++            ),
+             (540, b"420f", None, (full, bt601), 8, (2, 1)),
+             (
+                 542,
+@@ -4847,7 +4874,7 @@ mod tests {
+             );
+             let ten = usize::from(bits == 10);
+             let want: Vec<u32> = [0, 0, 0, 0, 0, 1, 2, 3]
+-                .map(|x| texel(pf, ten, LUMA[ten][x]))
++                .map(|x| texel(pf, conversion, ten, LUMA[ten][x]))
+                 .to_vec();
+             let got = sampled(&texture);
+             match pf {
+@@ -4868,7 +4895,8 @@ mod tests {
+         assert!(over(505, &surface(b"x420", bt2020, 10, (2, 1))).is_none());
+         assert!(over(505, &surface(b"x420", None, 10, (2, 1))).is_none());
+         assert!(over(500, &surface(b"444f", None, 8, (2, 1))).is_none());
+-        assert!(over(500, &surface(b"420f", Some(SurfaceMatrix::P3D65), 8, (2, 1))).is_none());
++        let p3 = Some(SurfaceMatrix::P3D65);
++        assert!(over(500, &surface(b"420f", p3, 8, (2, 1))).is_none());
+         for (os_type, matrix) in odd {
+             assert!(over(503, &surface(os_type, matrix, 8, (4, 2))).is_none());
+             let made = over(542, &surface(os_type, matrix, 8, (4, 2)));
