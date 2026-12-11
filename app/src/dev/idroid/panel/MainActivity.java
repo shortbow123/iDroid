@@ -38,6 +38,26 @@ public final class MainActivity extends Activity {
     private boolean watch;
     private Thread bootWatch;  // the boot's end, if this app process started it (watchBoot)
     private int bootWatched = -1;  // the boot that watcher belongs to: a new boot gets its own
+    private boolean started;  // between onStart and onStop (the UI thread's)
+
+    /**
+     * iOS ended itself (Kernel.watchEnd). Power Off: the phone is off, and so is its window, not
+     * a failure; the app's next start boots it. Restart: the system has booted again, and a
+     * window on the screen links to it as it would at its start; one that is not comes to it then.
+     */
+    private final Kernel.EndListener end = new Kernel.EndListener() {
+        @Override
+        public void off() {
+            runOnUiThread(MainActivity.this::finishAndRemoveTask);
+        }
+
+        @Override
+        public void restarted() {
+            runOnUiThread(() -> {
+                if (started && !isFinishing()) recreate();
+            });
+        }
+    };
 
     /** The watch's case around its panel, with the Digital Crown and the side button (WatchCase). */
     private WatchCase watchCase;
@@ -64,6 +84,7 @@ public final class MainActivity extends Activity {
             return;
         }
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
+        Kernel.endListener = end;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen, under the system bars and around a camera cutout, as the
         // phone's own panel goes around its.
@@ -304,6 +325,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        started = true;
         final android.content.Context app = getApplicationContext();
         final PanelLink startLink = link;
         final AudioLink startSound = new AudioLink();
@@ -449,6 +471,13 @@ public final class MainActivity extends Activity {
         panel.setBoot(null, false);  // nobody watches the boot from here on
         link = new PanelLink(panel, this);
         panel.setLink(link);
+        started = false;
         super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (Kernel.endListener == end) Kernel.endListener = null;
+        super.onDestroy();
     }
 }

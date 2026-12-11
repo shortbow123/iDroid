@@ -83,6 +83,7 @@ struct Proc {
 struct Table {
   shm::Lock lock;
   std::atomic<uint32_t> events;  // bumped on every exec, fork and exit (EVFILT_PROC)
+  std::atomic<uint32_t> shutting_down;  // reboot(2) has begun to end the system
   void* slots[8];                // shared kernel objects other modules keep (by name below)
   int32_t next_pid;
   Proc procs[kMaxProcs];  // a slot stays taken until the process is reaped
@@ -341,6 +342,32 @@ void on_exit(int status) {
   shm::wake_all(&g->events);
   ipc::task_destroy(self().task);
   self().task_gone = true;
+}
+
+bool begin_shutdown() {
+  uint32_t none = 0;
+  return g->shutting_down.compare_exchange_strong(none, 1);
+}
+
+// As XNU's reboot ends what runs before it halts: nothing is left to release, so no process
+// is told (on_exit), they are killed. The first process (launchd's, slot 0, which nothing
+// reaps) goes last: the app takes the end of that ikernel process for the end of the system.
+void end_system() {
+  pid_t others[kMaxProcs];
+  pid_t first = -1;
+  int n = 0;
+  {
+    shm::Hold h(g->lock);
+    for (int k = 0; k < kMaxProcs; ++k) {
+      const Proc& p = g->procs[k];
+      if (!p.used || p.exited || p.host_pid <= 0 || k == g_self) continue;
+      if (k == 0) first = p.host_pid;
+      else others[n++] = p.host_pid;
+    }
+  }
+  for (int i = 0; i < n; ++i) ::kill(others[i], SIGKILL);
+  if (first > 0) ::kill(first, SIGKILL);
+  _exit(0);
 }
 
 // A process that is killed (SIGKILL from another guest, from Android, a crash inside the

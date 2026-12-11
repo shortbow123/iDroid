@@ -33,6 +33,11 @@ bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, in
 // The guest process is ending (exit or a fatal signal): release its kernel objects.
 void on_exit(int status);
 
+// reboot(2): the system's shutdown begins (false: one has begun already, XNU's EBUSY), and
+// then it ends: every other guest process is killed, launchd's last, and this one exits.
+bool begin_shutdown();
+[[noreturn]] void end_system();
+
 trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a);
 trap::Sys execve(trap::Ctx& c, const uint64_t* a);
 trap::Sys fork();

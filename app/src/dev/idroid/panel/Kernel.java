@@ -26,7 +26,7 @@ final class Kernel {
      * PanelLink.PORT, unless another program had that pair when the system was booted (#114).
      */
     static volatile int panelPort = PanelLink.PORT;
-    private static Process process;  // the first ikernel process (launchd), if this app process started it
+    private static volatile Process process;  // the first ikernel process (launchd), if this app process started it
     private static volatile int generation;  // one more for each boot, to tell a watcher its boot is gone
     private static final Object bootLock = new Object();  // a boot beginning and a watcher reporting do not cross
 
@@ -95,15 +95,21 @@ final class Kernel {
         cmd.addAll(extra);
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
+        File end = new File(home, END);
+        end.delete();  // what the last system said as it ended
+        endFile = end;
         try {
-            process = new ProcessBuilder(cmd)
+            Process p = new ProcessBuilder(cmd)
                     .directory(home)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
+            process = p;
+            bootedAt = android.os.SystemClock.elapsedRealtime();
             panelPort = port;
             savePort(c, port);
             Log.i(TAG, "booted: " + ikernel);
+            watchEnd(c.getApplicationContext(), p, end);
             return State.RUNNING;
         } catch (IOException e) {
             Log.e(TAG, "cannot start ikernel", e);
@@ -138,7 +144,10 @@ final class Kernel {
      */
     static boolean ended() {
         Process p = process;  // one read: a device switch clears the field meanwhile
-        return p != null && !p.isAlive();
+        // A system that powered itself off or restarted (watchEnd) did not fail: its file is
+        // there until watchEnd has cleared the field (read again after it: gone before).
+        File end = endFile;
+        return p != null && !p.isAlive() && (end == null || !end.exists()) && process == p;
     }
 
     /**
@@ -161,7 +170,7 @@ final class Kernel {
                 String line = lines[i].trim();
                 if (line.isEmpty()) continue;
                 if (!(line.contains("guest breakpoint") || line.contains("exits, status")
-                        || line.contains("panic") || line.contains("abort")))
+                        || line.contains("panic") || line.contains("abort") || line.contains("ikernel: reboot(")))
                     continue;
                 // The system's own end is launchd's: a daemon that aborted and was started again
                 // before it says nothing of why this boot stopped.
@@ -211,16 +220,96 @@ final class Kernel {
         process = null;
         // The processes are ending, not ended: until the old system's panel link is gone a
         // boot would take it for a running system of the new device and start nothing.
+        awaitPanelGone();
+        Device.select(c, d);
+    }
+
+    /** Until the panel link of a system just killed has closed (PANEL_GONE_MS at most). */
+    private static void awaitPanelGone() {
         long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
         while (panelAnswers() && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
-        Device.select(c, d);
     }
 
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
         killAll();
         process = null;
+    }
+
+    /**
+     * What ikernel writes beside the root when iOS ends itself with reboot(2), launchd's last
+     * step of Power Off and Restart (kernel/bsd_misc.cpp): "halt" or "restart". A system that
+     * ends any other way (a crash, a userspace panic, killed) leaves none.
+     */
+    private static final String END = "ikernel.reboot";
+    private static volatile File endFile;  // the running system's END
+    private static volatile long bootedAt;  // when it started (elapsedRealtime)
+    /**
+     * A watch's system says nothing when it is up (HomeReady is the phone's): a restart it asks
+     * for sooner than this after its start is taken for one during its boot.
+     */
+    private static final long WATCH_UP_MS = 120_000;
+
+    /** What the app's window does when iOS ends itself (MainActivity). Called on no particular thread. */
+    interface EndListener {
+        /** Power Off: the system is off, and stays off until the app boots it again. */
+        void off();
+        /** Restart: the system has been booted again, with a panel link and boot of its own. */
+        void restarted();
+    }
+
+    static volatile EndListener endListener;
+
+    /**
+     * iOS's Power Off and Restart (tiann/iDroid#264: Power Off left the spinner up for good).
+     * When the system this app process started ends with END, what is left of it (the GPU's
+     * host) ends as well and the window is told; a restart boots the system again first. Not a
+     * restart that comes before the system was up: booting again would end the same way, over
+     * and over, so that one is left as the failure it is, which MainActivity's boot watcher
+     * shows with the log's line on it (why).
+     */
+    private static void watchEnd(Context c, Process p, File end) {
+        Thread t = new Thread(() -> {
+            try {
+                p.waitFor();
+            } catch (InterruptedException e) {
+                return;
+            }
+            String how;
+            try {
+                how = new String(java.nio.file.Files.readAllBytes(end.toPath()),
+                        java.nio.charset.StandardCharsets.US_ASCII).trim();
+            } catch (IOException e) {
+                return;  // it ended otherwise: the boot watcher's, or the app ended it
+            }
+            boolean restart = "restart".equals(how);
+            synchronized (Kernel.class) {
+                if (process != p) return;  // the app ended it meanwhile, or booted another
+                Log.i(TAG, "iOS ended itself: " + how);
+                if (restart && !cameUp(c)) {
+                    Log.w(TAG, "iOS restarted itself before it was up: not booted again");
+                    end.delete();  // and so it has ended (ended()), as a boot that fails has
+                    return;
+                }
+                killAll();
+                awaitPanelGone();
+                process = null;
+                end.delete();
+                if (restart) boot(c);
+            }
+            EndListener l = endListener;
+            if (l == null) return;  // no window: the next one links to what runs, or boots
+            if (restart) l.restarted(); else l.off();
+        }, "ikernel-end");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Whether the system that runs has come up: its Home Screen, or for a watch, its time. */
+    private static boolean cameUp(Context c) {
+        if (Device.current(c) == Device.PHONE) return HomeReady.isSince(c, 0);
+        return android.os.SystemClock.elapsedRealtime() - bootedAt >= WATCH_UP_MS;
     }
 
     /**

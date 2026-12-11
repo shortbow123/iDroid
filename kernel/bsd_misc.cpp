@@ -12,11 +12,13 @@
 
 #include <atomic>
 #include <cstring>
+#include <string>
 
 #include "darwin.h"
 #include "identity.h"
 #include "ipc.h"
 #include "log.h"
+#include "path.h"
 #include "proc.h"
 #include "shm.h"
 #include "trap.h"
@@ -219,6 +221,50 @@ Sys persona_call(const uint64_t* a) {
 
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   switch (n) {
+    case B_reboot: {
+      // reboot(howto, message): launchd ends a shut down (RB_HALT) or a restart with it once
+      // its jobs have ended, and takes any answer but EBUSY ("a shutdown is under way") for a
+      // broken kernel and aborts (tiann/iDroid#264: Power Off left the spinner, the call was
+      // ENOSYS). As on XNU: the caller must be root (EPERM), a second call while the first
+      // ends the system is EBUSY, and otherwise the call does not return: the system ends. A
+      // file beside the root ("halt" or "restart") tells whoever started ikernel which end it
+      // was; RB_PANIC, a userspace panic, writes none, and so ends as a failure would. Nothing
+      // is synced first: the guest's files are the host's, written through.
+      const uint32_t howto = static_cast<uint32_t>(a[0]);
+      constexpr uint32_t kHalt = 0x8, kPanic = 0x800;  // RB_HALT, RB_PANIC (<sys/reboot.h>)
+      const int32_t pid = proc::self_pid();
+      char who[300];
+      char exe[256] = "";
+      proc::path_of(pid, exe, sizeof exe);
+      snprintf(who, sizeof who, "ikernel: reboot(%#x) from pid %d (%s)", howto, pid, exe);
+      if (proc::cred().euid != 0) {
+        logf("%s: not root, EPERM", who);
+        *out = Sys::fail(d::EPERM_);
+        return true;
+      }
+      if (!proc::begin_shutdown()) {
+        logf("%s: the system is ending already, EBUSY", who);
+        *out = Sys::fail(d::EBUSY_);
+        return true;
+      }
+      if (howto & kPanic) {
+        logf("%s: userspace panic: %.200s", who, a[1] ? reinterpret_cast<const char*>(a[1]) : "");
+      } else {
+        const char* how = howto & kHalt ? "halt" : "restart";
+        logf("%s: %s", who, how);
+        std::string marker(path::root());  // beside the root: the app's files directory
+        const size_t slash = marker.find_last_of('/');
+        marker.resize(slash == std::string::npos ? 0 : slash + 1);
+        marker += "ikernel.reboot";
+        if (FILE* f = fopen(marker.c_str(), "w")) {
+          fprintf(f, "%s\n", how);
+          fclose(f);
+        } else {
+          logf("ikernel: cannot write %s: %s", marker.c_str(), strerror(errno));
+        }
+      }
+      proc::end_system();
+    }
     case B_memorystatus_control: {
       // (command, pid, flags, buffer, buffersize)
       uint32_t cmd = static_cast<uint32_t>(a[0]);
