@@ -17,16 +17,21 @@ A context that compiles alone does so on three threads, not four. A compile that
 still holds its thread and keeps its core busy, and two contexts with such compiles can still
 hold the four threads between them.
 
+The tests' compiles that do not end wait at a gate that opens as the test drops it, a failed
+assertion's unwind included: one left waiting would hold its making, and the test binary's exit
+would wait 60 s for it.
+
 iDroid: #554
 Upstream-Status: Pending
 Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Claude <noreply@anthropic.com>
 ---
- crates/reims-vgpu/src/graphics/compile.rs | 208 +++++++++++++++++++---
- 1 file changed, 182 insertions(+), 26 deletions(-)
+ crates/reims-vgpu/src/graphics/compile.rs | 229 +++++++++++++++++++---
+ 1 file changed, 203 insertions(+), 26 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
-index 026af6f8799446f946464dbe5bd37122d7ffc29e..1a9e568b8714bd7b250c72821f3ea825d21f68c7 100644
+index 026af6f8799446f946464dbe5bd37122d7ffc29e..2de0b437958cc0da8c2a50533e6db0899f055f2c 100644
 --- a/crates/reims-vgpu/src/graphics/compile.rs
 +++ b/crates/reims-vgpu/src/graphics/compile.rs
 @@ -26,7 +26,19 @@
@@ -178,14 +183,38 @@ index 026af6f8799446f946464dbe5bd37122d7ffc29e..1a9e568b8714bd7b250c72821f3ea825
              "context 2's create was taken late: {taken:?}, started in {:?}",
              starts.lock().clone()
          );
-@@ -1356,6 +1390,128 @@ mod tests {
+@@ -1356,6 +1390,149 @@ mod tests {
          );
      }
  
++    /// The gate endless compiles wait at ([`endless`]): shut as it is made, and open from its
++    /// [`Self::open`] or its drop on. A test that fails before it opens the gate unwinds through
++    /// the drop, so no endless compile is left in its making, which the test binary's exit would
++    /// wait for ([`exit_gate::MAKING_BOUND`])
++    struct Shut(Arc<Gate>);
++
++    impl Shut {
++        fn new() -> Shut {
++            let gate = Arc::new(Gate::default());
++            gate.set(false);
++            Shut(gate)
++        }
++
++        fn open(&self) {
++            self.0.set(true);
++        }
++    }
++
++    impl Drop for Shut {
++        fn drop(&mut self) {
++            self.open();
++        }
++    }
++
 +    /// Hands over a compile of `kind` for context `context` that ends only once `gate` opens, as
 +    /// one the driver's compiler does not finish
-+    fn endless(pool: &CompilePool, gate: &Arc<Gate>, kind: CompileKind, context: u32) {
-+        let gate = Arc::clone(gate);
++    fn endless(pool: &CompilePool, gate: &Shut, kind: CompileKind, context: u32) {
++        let gate = Arc::clone(&gate.0);
 +        let job: CompileJob = Box::new(move || gate.pass());
 +        assert!(
 +            pool.submit(CompileOf::new(kind, obj(context, 1)), job)
@@ -202,8 +231,7 @@ index 026af6f8799446f946464dbe5bd37122d7ffc29e..1a9e568b8714bd7b250c72821f3ea825
 +        let pool = pool(4);
 +        let starts = Starts::default();
 +        pool.favour(2);
-+        let gate = Arc::new(Gate::default());
-+        gate.set(false);
++        let gate = Shut::new();
 +        for _ in 0..5 {
 +            endless(&pool, &gate, CompileKind::Pipeline, 1);
 +        }
@@ -224,7 +252,7 @@ index 026af6f8799446f946464dbe5bd37122d7ffc29e..1a9e568b8714bd7b250c72821f3ea825
 +            [1, 1, 1, 2, 3],
 +            "context 1 took the last thread"
 +        );
-+        gate.set(true);
++        gate.open();
 +        assert_eq!(took(&pool, 7), [1, 1, 1, 2, 3, 1, 1]);
 +        pool.wait_idle();
 +    }
@@ -238,8 +266,7 @@ index 026af6f8799446f946464dbe5bd37122d7ffc29e..1a9e568b8714bd7b250c72821f3ea825
 +        for (held, waits) in [(Pipeline, Prepass), (Prepass, Pipeline)] {
 +            let pool = pool(4);
 +            let starts = Starts::default();
-+            let gate = Arc::new(Gate::default());
-+            gate.set(false);
++            let gate = Shut::new();
 +            for _ in 0..3 {
 +                endless(&pool, &gate, held, 1);
 +            }
@@ -252,7 +279,7 @@ index 026af6f8799446f946464dbe5bd37122d7ffc29e..1a9e568b8714bd7b250c72821f3ea825
 +                [1, 1, 1, 2],
 +                "context 1's {waits:?} took the last thread from beside its {held:?}s"
 +            );
-+            gate.set(true);
++            gate.open();
 +            assert_eq!(took(&pool, 5), [1, 1, 1, 2, 1]);
 +            pool.wait_idle();
 +        }
@@ -264,8 +291,7 @@ index 026af6f8799446f946464dbe5bd37122d7ffc29e..1a9e568b8714bd7b250c72821f3ea825
 +    fn a_library_make_takes_the_thread_left_to_the_others() {
 +        let pool = pool(4);
 +        let starts = Starts::default();
-+        let gate = Arc::new(Gate::default());
-+        gate.set(false);
++        let gate = Shut::new();
 +        for _ in 0..4 {
 +            endless(&pool, &gate, CompileKind::Pipeline, 1);
 +        }
@@ -280,7 +306,7 @@ index 026af6f8799446f946464dbe5bd37122d7ffc29e..1a9e568b8714bd7b250c72821f3ea825
 +        );
 +        assert_eq!(started(&starts, 1), ["library 1"]);
 +        assert_eq!(pool.taken(), [1, 1, 1, 1]);
-+        gate.set(true);
++        gate.open();
 +        assert_eq!(took(&pool, 5).len(), 5);
 +        pool.wait_idle();
 +    }
