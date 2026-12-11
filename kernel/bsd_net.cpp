@@ -22,6 +22,7 @@
 
 #include "darwin.h"
 #include "gen/trap_names.inc"
+#include "iflist.h"
 #include "kevent.h"
 #include "log.h"
 #include "memobj.h"
@@ -40,7 +41,7 @@ template <typename T>
 T* gp(uint64_t addr) { return reinterpret_cast<T*>(addr); }
 Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast<uint64_t>(r)); }
 
-constexpr uint32_t kInterfaceIndex = 4;
+constexpr uint32_t kInterfaceIndex = iflist::kEn0Index;
 constexpr int kIpOutIf = 0x25e0;
 // Darwin's IP_BOUND_IF: the interface a socket's traffic is bound to.
 constexpr int kIpBoundIf = 25;
@@ -487,17 +488,23 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   // honour - but the call must be answered here, before the option dispatch stops on a Darwin
   // option the host does not have: a resolver that binds its queries to the index never sends when
   // the bind fails (mDNSResponder, #210: getaddrinfo waits 20 s and answers EAI_NONAME, and no
-  // query leaves the guest).
+  // query leaves the guest). As XNU's: set only on an IPv4 socket, with an int that is 0 (no
+  // interface) or an index the guest has (else ENXIO); get answers 0, no binding being kept.
   if (level == IPPROTO_IP && opt == kIpBoundIf) {
-    if (get) {
-      if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
-      auto* len = gp<socklen_t>(a[4]);
-      if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
-      if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
-      *gp<int>(a[3]) = 0;
-      *len = sizeof(int);
+    if (!get) {
+      if (domain != AF_INET) return Sys::fail(d::EINVAL_);
+      if (a[4] < sizeof(uint32_t)) return Sys::fail(d::EINVAL_);
+      if (!vm::range_in_guest(a[3], sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
+      uint32_t index = *gp<uint32_t>(a[3]);
+      if (index && index != iflist::kLo0Index && index != kInterfaceIndex) return Sys::fail(d::ENXIO_);
       return Sys::ok();
     }
+    if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
+    auto* len = gp<socklen_t>(a[4]);
+    if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
+    if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
+    *gp<int>(a[3]) = 0;
+    *len = sizeof(int);
     return Sys::ok();
   }
   const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;
