@@ -466,6 +466,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                         // The boot ended and the Home Screen never came: the reason is the screen,
                         // whatever the link still sends from a panel that answers but went nowhere.
                         drawFailure(c);
+                        barSince = barAt = 0;  // and no bar of a boot that is over
                     } else {
                         // The frames the link brings are under the animation, which fades off them;
                         // the GPU's layer is over it and fades in instead (placeLayer), the animation
