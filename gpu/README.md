@@ -297,6 +297,12 @@ the rest of it: the translator still takes `Copy` and `NoOp` without a logic ope
 refuses only a pipeline that asks for another logic operation, or whose fragment function
 declares a second colour output (`[[color(0), index(1)]]`), whether or not a blend reads it.
 Only that pipeline fails, not the device.
+BGR10_XR (554) blends whose destination factor is `SourceColor` or `OneMinusSourceColor`
+normally read the source colour from a second output. Without `dualSrcBlend`,
+`gpu/patches/metal2vulkan/0039` takes screen and multiply blends (a source factor that is the
+same for every channel) from the first output instead, with `SRC_ALPHA`,
+`ONE_MINUS_SRC_COLOR`; backboardd's `fixed_frag_lph_cph` was refused this way on Mali-G615
+(#472). A per-channel source factor still needs `dualSrcBlend`.
 
 See [docs/gpu/in-place-attachment-reads.md](../docs/gpu/in-place-attachment-reads.md) for
 the full root-cause breakdown, standalone Vulkan reproducer table, compatibility

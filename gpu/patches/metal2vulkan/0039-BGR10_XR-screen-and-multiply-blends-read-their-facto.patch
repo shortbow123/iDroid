@@ -1,0 +1,512 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 18:22:13 +0000
+Subject: [PATCH] BGR10_XR screen and multiply blends read their factor from
+ the first output without dual-source
+
+On a Mali-G615 (no dualSrcBlend), backboardd's fixed_frag_lph_cph pipeline is refused with
+DualSourceBlending at attachment format 554 (BGR10_XR), and iOS stops when an app is closed from
+the app switcher. A BGR10_XR Add blend whose destination factor is SourceColor or
+OneMinusSourceColor needed the second (SRC1) output to carry the source colour, so without
+dualSrcBlend it was refused.
+
+When the source factor is the same for every channel (Zero, One, SourceAlpha and the like) and
+the destination factor is OneMinusSourceColor, or the blend is Zero, SourceColor (multiply), the
+first output can carry the factor instead: its colour lanes hold the source clamped to [0, 1]
+(or one minus it), and its alpha lane holds Fs 510/m + 384/m (or 384/m), so Vulkan blends with
+SRC_ALPHA, ONE_MINUS_SRC_COLOR. The two alpha bits stay at one through ONE, ONE_MINUS_SRC_ALPHA.
+The result is exact for sources in [0, 1]; outside it, the blend is within the window that
+PrecisionNote::ExtendedRangeBlendWindow already names. Per-channel source factors still need
+dual-source and are still refused without it. SEMANTICS_VERSION moves to 2434.
+
+iDroid: #472
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Claude <noreply@anthropic.com>
+---
+ crates/metal2vulkan/src/cache/mod.rs          |   2 +-
+ .../lower/stage_io/extended_unorm_color.rs    |  35 +++-
+ .../src/pipeline/extended_blend.rs            |  71 +++++++-
+ .../src/pipeline/extended_blend/tests.rs      | 155 ++++++++++++++++++
+ .../tests/engine_extended_range/targets.rs    | 111 +++++++++++++
+ docs/API.md                                   |  11 +-
+ 6 files changed, 377 insertions(+), 8 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 57b70c4516d7605d60aa31dbd356f8df828a525d..1a23aa574e95a79211f89a3082241d62ff064ae8 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2433;
++pub const SEMANTICS_VERSION: u32 = 2434;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+index b6ed3e4ef276bb09a6a985dcc2e00f5c72fb8bef..a25fd3a8da8e375ae5d4326920fd9dc17e5e691d 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+@@ -32,6 +32,10 @@
+ //! (`pipeline::extended_blend`): with `r = 510 / m` and `c = 384 / m`, `X = Fs v r + (1 - Fd) c`
+ //! under an addition, `Fs v r + (1 + Fd) c` under a subtraction, and `v r + c` under a minimum or a
+ //! maximum, `Fs` and `Fd` Metal's factors' values from the clamped output; `BGR10_XR`'s alpha is 1.
++//! Where a `BGR10_XR` blend takes no dual-source blending and its destination factor reads the
++//! source's color (`pipeline::extended_blend::first_color`), the function writes instead the
++//! source clamped to `[0, 1]`, or one minus it, and in the alpha lane the scale Vulkan's
++//! `SRC_ALPHA` source factor gives it: `Fs r + c`, or `c`.
+ 
+ use crate::device::requirements::VkFeature;
+ use crate::error::{Error, Feature, FormatCause, Unsupported};
+@@ -45,8 +49,8 @@ use crate::metal::format::{extended_unorm_field, ExtendedRange};
+ use crate::metal::{BlendFactor, BlendOperation, PixelFormat};
+ use crate::pipeline::artifact::PrecisionNote;
+ use crate::pipeline::extended_blend::{
+-    covered, fixed_plane_multiply, notes, plane_multiply, shader_blend_needs_dst_alpha,
+-    shader_blend_supported,
++    covered, first_color, fixed_plane_multiply, notes, plane_multiply,
++    shader_blend_needs_dst_alpha, shader_blend_supported, FirstColor,
+ };
+ use crate::pipeline::facts::RuntimeFact;
+ use crate::pipeline::lower_inputs::{ExtendedUnormBlend, ExtendedUnormColor};
+@@ -256,6 +260,33 @@ pub(super) fn encode(
+         return fb.vector_shuffle(inv, black, &[0, 1, 2, 7]);
+     }
+     let blended = e.blend.is_some_and(|b| !b.stores_source(e.pixel_format));
++    // `BGR10_XR` whose blend reads the source's color without dual-source blending
++    // (`pipeline::extended_blend::first_color`): the color is the clamped source in `[0, 1]`, or
++    // one minus it, which Vulkan's `ONE_MINUS_SRC_COLOR` reads as Metal's destination factor, and
++    // the alpha lane the scale `SRC_ALPHA` gives it to make the source term `X`.
++    if let Some((b, form)) = e
++        .blend
++        .filter(|_| blended && e.first_alpha)
++        .and_then(|b| Some((b, first_color(e.pixel_format, &b)?)))
++    {
++        let zero = per_lane_f(fb, [0.0; 4])?;
++        let one = per_lane_f(fb, [1.0; 4])?;
++        let s = fb.glsl(GlslOp::NClamp, &[v, zero, one])?;
++        let c = per_lane_f(fb, [(384.0 / m) as f32; 4])?;
++        return match form {
++            FirstColor::Complement => {
++                let r = per_lane_f(fb, [(510.0 / m) as f32; 4])?;
++                let fs = factor(fb, b.source_rgb, false, v)?;
++                let scale = fb.binary(BinOp::FMul, fs, r)?;
++                let scale = fb.binary(BinOp::FAdd, scale, c)?;
++                fb.vector_shuffle(s, scale, &[0, 1, 2, 7])
++            }
++            FirstColor::Mask => {
++                let inv = fb.binary(BinOp::FSub, one, s)?;
++                fb.vector_shuffle(inv, c, &[0, 1, 2, 7])
++            }
++        };
++    }
+     let fractions = match e.blend {
+         Some(b) if blended => {
+             let color = corrected(
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+index 3b13c0a4ddb0fc9e03ad18aeef47e8cd69a5fb8f..86c5985b7e9ddb8157fda032d94fa2f038e78c47 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+@@ -21,7 +21,12 @@
+ //!   image's channels (`LoweringInputs::rotated_factors`'s lanes, Vulkan's `SRC1` factors, which
+ //!   need `dualSrcBlend` and an attachment below `maxFragmentDualSrcAttachments`); on `BGR10_XR`,
+ //!   the destination alpha (1) and one minus it (0). `BGR10_XR`'s output alpha is 1, so its two
+-//!   alpha bits are written as ones, as Metal writes them.
++//!   alpha bits are written as ones, as Metal writes them. Where the pipeline takes no dual-source
++//!   blending at a `BGR10_XR` attachment ([`bgr10_uses_first_alpha`]), output 0 gives these
++//!   factors itself: the source's alpha from its alpha lane, and one minus the source's color
++//!   under a source factor the same in every channel, or the source's color under a source factor
++//!   of zero, from its color, its alpha lane scaling the source term ([`first_color`]); another
++//!   blend that reads the source's color there needs dual-source blending.
+ //! - **Refused** (`NotImplemented(Format)`): every other factor (a destination color, a
+ //!   `BGRA10_XR` destination alpha, the blend color, a saturated source alpha Vulkan would read
+ //!   against the image's alpha bits, and any factor of Metal's own second output, whose value
+@@ -203,10 +208,54 @@ pub(crate) fn bgr10_first_alpha_blend(
+     let b = ExtendedUnormBlend::of(&a);
+     !b.stores_source(a.pixel_format)
+         && weighs(b.rgb_operation)
+-        && matches!(
++        && (matches!(
+             b.destination_rgb,
+             BlendFactor::SourceAlpha | BlendFactor::OneMinusSourceAlpha
+-        )
++        ) || first_color(a.pixel_format, &b).is_some())
++}
++
++/// How a `BGR10_XR` blend whose color destination factor reads the source's color takes it from
++/// output 0 itself where [`bgr10_uses_first_alpha`] holds (no dual-source blending for the
++/// pipeline): Vulkan's `SRC_ALPHA` / `ONE_MINUS_SRC_COLOR`, added, over an output whose color is
++/// the factor's complement and whose alpha lane scales it to the source term `X`
++/// (`lower::stage_io::extended_unorm_color`). With `s` the source's color clamped to `[0, 1]`,
++/// `r = 510 / 1023` and `c = 384 / 1023`, Metal's `Fs v + Fd v_d` stores `X + Fd u_d` where
++/// `X = Fs s r + (1 - Fd) c`, which is `s (Fs r + c)` for `Fd = 1 - s` and `(1 - s) c` for
++/// `Fd = s` and `Fs = 0`.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum FirstColor {
++    /// `OneMinusSourceColor` under a source factor the same in every channel (zero, one, the
++    /// source's alpha or one minus it, the destination alpha or one minus it, the saturated
++    /// source alpha): the output's color is `s`, its alpha `Fs r + c`.
++    Complement,
++    /// `SourceColor` under a source factor of zero (a multiply of the destination by the
++    /// source): the output's color is `1 - s`, its alpha `c`.
++    Mask,
++}
++
++/// The [`FirstColor`] form of Metal's blend `b` at an attachment of `pf`: `BGR10_XR` alone, an
++/// addition, its color destination factor the source's color or one minus it under a source
++/// factor `FirstColor` names; `None` for every other blend.
++pub(crate) fn first_color(pf: PixelFormat, b: &ExtendedUnormBlend) -> Option<FirstColor> {
++    use BlendFactor as F;
++    if pf != PixelFormat::BGR10XR || b.rgb_operation != BlendOperation::Add {
++        return None;
++    }
++    let uniform = matches!(
++        b.source_rgb,
++        F::Zero
++            | F::One
++            | F::SourceAlpha
++            | F::OneMinusSourceAlpha
++            | F::DestinationAlpha
++            | F::OneMinusDestinationAlpha
++            | F::SourceAlphaSaturated
++    );
++    match (b.source_rgb, b.destination_rgb) {
++        (_, F::OneMinusSourceColor) if uniform => Some(FirstColor::Complement),
++        (F::Zero, F::SourceColor) => Some(FirstColor::Mask),
++        _ => None,
++    }
+ }
+ 
+ /// Where Vulkan reads Metal's destination factor `f` of the color (`alpha` false) or alpha
+@@ -537,6 +586,22 @@ pub(crate) fn extended_blend_for(
+             lanes: None,
+         }));
+     }
++    // `BGR10_XR`'s source color as a destination factor, without dual-source blending: output 0
++    // carries it ([`first_color`]), its alpha lane the source term's scale; the alpha bits stay
++    // ones as under `Read::Alpha` (`a + 1 * (1 - a)`).
++    if first_alpha && first_color(pf, &b).is_some() {
++        return Ok(Some(ExtendedBlend {
++            state: BlendState {
++                src_color: V::SRC_ALPHA,
++                dst_color: V::ONE_MINUS_SRC_COLOR,
++                color_op: vk::BlendOp::ADD,
++                src_alpha: V::ONE,
++                dst_alpha: V::ONE_MINUS_SRC_ALPHA,
++                alpha_op: vk::BlendOp::ADD,
++            },
++            lanes: None,
++        }));
++    }
+     let (reads, [rgb_op, alpha_op]) = reads(pf, &b, first_alpha).ok_or_else(refused)?;
+     let synthesized = reads.iter().any(|r| matches!(r, Read::Synthesized(..)));
+     let factor = |r: Read| match r {
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
+index 564ebcf796019b3cd8fab4e64785077f910ddc50..201f5179032969865129494430cbcaf16629ab65 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
+@@ -429,3 +429,158 @@ fn bgr10_multi_attachment_uses_first_alpha_without_dual_source() {
+     assert_eq!(b.lanes, None);
+     assert!(!b.state.reads_second_output());
+ }
++
++/// Vulkan's stored code (over 1023) of a `BGR10_XR` channel under [`first_color`]'s state
++/// (`SRC_ALPHA` / `ONE_MINUS_SRC_COLOR`, added), for the output color `o` and alpha lane `k` the
++/// function writes and the destination's stored code `u` (over 1023), the attachment clamping the
++/// source to `[0, 1]`.
++fn first_color_stored(o: f64, k: f64, u: f64) -> f64 {
++    let (o, k) = (o.clamp(0.0, 1.0), k.clamp(0.0, 1.0));
++    (o * k + u * (1.0 - o)).clamp(0.0, 1.0)
++}
++
++/// Without dual-source blending for the pipeline, `BGR10_XR` reads the source's color as a
++/// destination factor from output 0 ([`first_color`]): one minus it under a source factor the
++/// same in every channel, the source's color itself under a source factor of zero. The state
++/// reads no second output, keeps the alpha bits ones, and on a grid of sources and destinations
++/// in `[0, 1]` (where Vulkan's factor is Metal's) stores Metal's blend of the values within one
++/// code; other source-color blends, and a profile with dual-source blending for a single
++/// attachment, keep the second output.
++#[test]
++fn bgr10_reads_the_source_color_from_its_first_output_without_dual_source() {
++    use vk::BlendFactor as V;
++    use BlendFactor as F;
++    use BlendOperation as O;
++    let pf = PixelFormat::BGR10XR;
++    let uniform = [
++        F::Zero,
++        F::One,
++        F::SourceAlpha,
++        F::OneMinusSourceAlpha,
++        F::DestinationAlpha,
++        F::OneMinusDestinationAlpha,
++        F::SourceAlphaSaturated,
++    ];
++    for src in uniform {
++        assert_eq!(
++            first_color(pf, &blend(src, F::OneMinusSourceColor, O::Add)),
++            Some(FirstColor::Complement),
++            "{src:?}"
++        );
++    }
++    assert_eq!(
++        first_color(pf, &blend(F::Zero, F::SourceColor, O::Add)),
++        Some(FirstColor::Mask)
++    );
++    for (src, dst, op) in [
++        (F::SourceColor, F::OneMinusSourceColor, O::Add),
++        (F::OneMinusSourceColor, F::OneMinusSourceColor, O::Add),
++        (F::One, F::SourceColor, O::Add),
++        (F::One, F::OneMinusSourceColor, O::Subtract),
++        (F::One, F::OneMinusSourceAlpha, O::Add),
++    ] {
++        assert_eq!(
++            first_color(pf, &blend(src, dst, op)),
++            None,
++            "{src:?} {dst:?} {op:?}"
++        );
++    }
++    for other in [PixelFormat::BGRA10XR, PixelFormat::RGB10A82PXR10] {
++        assert_eq!(
++            first_color(other, &blend(F::One, F::OneMinusSourceColor, O::Add)),
++            None,
++            "{other:?}"
++        );
++    }
++
++    // The numeric model: Metal's `Fs v + Fd v_d` against Vulkan's blend of the codes over the
++    // output `encode` writes (`lower::stage_io::extended_unorm_color`).
++    let m = 1023.0;
++    let (r, c) = (510.0 / m, 384.0 / m);
++    let steps = 16;
++    let grid = |i: usize| i as f64 / steps as f64;
++    for (src, dst) in uniform
++        .iter()
++        .map(|&s| (s, F::OneMinusSourceColor))
++        .chain([(F::Zero, F::SourceColor)])
++    {
++        let b = blend(src, dst, O::Add);
++        let form = first_color(pf, &b).expect("a form");
++        for si in 0..=steps {
++            for ai in 0..=steps {
++                for ui in 0..=steps {
++                    let (s, a) = (grid(si), grid(ai));
++                    // A destination code from Metal's zero to its largest value.
++                    let ucode = 384.0 + grid(ui) * (1022.0 - 384.0);
++                    let vd = (ucode - 384.0) / 510.0;
++                    let fs = metal_factor(pf, src, false, s, a).expect("modelled");
++                    let fd = metal_factor(pf, dst, false, s, a).expect("modelled");
++                    let metal = fs * s + fd * vd;
++                    let want = (metal * 510.0 + 384.0).clamp(0.0, 1023.0);
++                    let (o, k) = match form {
++                        FirstColor::Complement => (s, fs * r + c),
++                        FirstColor::Mask => (1.0 - s, c),
++                    };
++                    let got = first_color_stored(o, k, ucode / m) * m;
++                    assert!(
++                        (got - want).abs() <= 1.0,
++                        "{src:?} {dst:?} s={s} a={a} code={ucode}: {got} against {want}"
++                    );
++                }
++            }
++        }
++    }
++
++    let floor = crate::pipeline::testing::profile_without("lavapipe", &[VkFeature::DualSrcBlend])
++        .expect("profile");
++    let mut screen = ColorAttachmentDescriptor::new(pf);
++    screen.blending_enabled = true;
++    screen.source_rgb_blend_factor = F::One;
++    screen.destination_rgb_blend_factor = F::OneMinusSourceColor;
++    screen.rgb_blend_operation = O::Add;
++    let single = [Some(screen)];
++    assert!(bgr10_uses_first_alpha(0, &single, &floor));
++    assert!(bgr10_first_alpha_blend(0, &single, &floor));
++    let b = extended_blend_for(&screen, true, &floor)
++        .expect("no dual-source blending")
++        .expect("a blend");
++    assert_eq!(
++        (
++            b.state.src_color,
++            b.state.dst_color,
++            b.state.color_op,
++            b.state.src_alpha,
++            b.state.dst_alpha,
++            b.state.alpha_op,
++        ),
++        (
++            V::SRC_ALPHA,
++            V::ONE_MINUS_SRC_COLOR,
++            vk::BlendOp::ADD,
++            V::ONE,
++            V::ONE_MINUS_SRC_ALPHA,
++            vk::BlendOp::ADD,
++        )
++    );
++    assert!(!b.state.reads_second_output());
++    assert_eq!(b.lanes, None);
++
++    // A source factor that differs by channel still needs the second output.
++    let mut tinted = screen;
++    tinted.source_rgb_blend_factor = F::SourceColor;
++    assert!(!bgr10_first_alpha_blend(0, &[Some(tinted)], &floor));
++    let e = extended_blend_for(&tinted, true, &floor).expect_err("dual-source");
++    assert!(
++        matches!(&e, Error::Unsupported(u) if u.feature == Feature::DualSourceBlending),
++        "{e:?}"
++    );
++
++    // With dual-source blending for its one attachment, the blend keeps its second output.
++    let paired = crate::pipeline::testing::profile("lavapipe").expect("profile");
++    assert!(!bgr10_uses_first_alpha(0, &single, &paired));
++    let b = extended_blend_for(&screen, false, &paired)
++        .expect("dual-source")
++        .expect("a blend");
++    assert_eq!(b.state.dst_color, V::ONE_MINUS_SRC1_COLOR);
++    assert!(b.lanes.is_some());
++}
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index 4c3d760566589816ec460ac0d5d5ab83e2d2fac9..8b05e53c4a794f1c006c9ac90a590e59fcfd9e08 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -404,6 +404,117 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+     }
+ }
+ 
++/// A `BGR10_XR` blend whose destination factor reads the source's color, where the pipeline
++/// takes no dual-source blending there (a device without `dualSrcBlend`, or a pass of several
++/// colours): screen (one, one minus the source's color, as Core Animation's backboardd blends),
++/// the source's alpha over it, and a multiply of the destination by the source (zero, the
++/// source's color). The function records the write with its first output carrying the factor
++/// (`pipeline::extended_blend::first_color`) and no second output, notes the blend's window, and
++/// links to Vulkan's `SRC_ALPHA` / `ONE_MINUS_SRC_COLOR`, added, its alpha bits kept ones; both
++/// modules pass L3. A source factor that differs by channel is still refused on the device
++/// without `dualSrcBlend`, naming dual-source blending.
++#[test]
++fn bgr10_source_color_blends_link_without_dual_source() {
++    use crate::device::requirements::VkFeature;
++    use crate::metal::BlendFactor as F;
++    use crate::pipeline::artifact::PrecisionNote;
++    use crate::pipeline::lower_inputs::{ExtendedUnormBlend, ExtendedUnormColor};
++    use crate::pipeline::testing::profile_without;
++    use vk::BlendFactor as V;
++    let Some(bc) = fixture() else {
++        return;
++    };
++    let pf = PixelFormat::BGR10XR;
++    let single = profile_without("lavapipe", &[VkFeature::DualSrcBlend]).expect("profile");
++    assert!(!single.fields().fragment.dual_src_blend);
++    let paired = venue("lavapipe");
++    assert!(paired.fields().fragment.dual_src_blend);
++    let pipeline = |src: F, dst: F, colors: usize| {
++        let mut r = pipeline_of(pf, ColorWriteMask::ALL, true);
++        let c = r.color_attachments[0].as_mut().expect("attachment");
++        c.source_rgb_blend_factor = src;
++        c.destination_rgb_blend_factor = dst;
++        if colors == 3 {
++            r.color_attachments[1] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA16Float));
++            r.color_attachments[2] = Some(ColorAttachmentDescriptor::new(PixelFormat::R32Float));
++        }
++        r
++    };
++    for (p, colors, venue_name) in [
++        (&single, 1, "lavapipe without dualSrcBlend"),
++        (&paired, 3, "lavapipe, three colours"),
++    ] {
++        let v = compile(&bc, "rt6_fill_vertex", p).expect("vertex");
++        for (name, src, dst) in [
++            ("screen", F::One, F::OneMinusSourceColor),
++            ("alpha screen", F::SourceAlpha, F::OneMinusSourceColor),
++            ("multiply", F::Zero, F::SourceColor),
++        ] {
++            let r = pipeline(src, dst, colors);
++            for entry in ["rt6_fill_rgba32float", "rt6_fill_rgba16float"] {
++                let what = format!("{venue_name} {entry} {name}");
++                let inputs = fragment_inputs(&r, p);
++                let f =
++                    compile_with(&bc, entry, p, &inputs).unwrap_or_else(|e| panic!("{what}: {e}"));
++                let blend = ExtendedUnormBlend::of(r.color_attachments[0].as_ref().unwrap());
++                assert_eq!(
++                    f.interface.io.extended_unorm_colors.get(&0).copied(),
++                    Some(
++                        ExtendedUnormColor::new(pf)
++                            .with_blend(blend)
++                            .with_first_alpha(true)
++                    ),
++                    "{what}"
++                );
++                assert!(f.interface.io.rotated_factors.is_empty(), "{what}");
++                assert!(
++                    f.precision
++                        .contains(&PrecisionNote::ExtendedRangeBlendWindow),
++                    "{what}"
++                );
++                let l =
++                    link(&[&v, &f], &render(&r), p).unwrap_or_else(|e| panic!("{what}: link: {e}"));
++                let states = &l.graphics.as_ref().expect("graphics").color_attachments;
++                let b = states[0].expect("attachment").blend.expect("a blend");
++                assert_eq!(
++                    (b.src_color, b.dst_color, b.color_op),
++                    (V::SRC_ALPHA, V::ONE_MINUS_SRC_COLOR, vk::BlendOp::ADD),
++                    "{what}"
++                );
++                assert_eq!(
++                    (b.src_alpha, b.dst_alpha, b.alpha_op),
++                    (V::ONE, V::ONE_MINUS_SRC_ALPHA, vk::BlendOp::ADD),
++                    "{what}"
++                );
++                for s in [&*v, &*f] {
++                    let w = relocate(s, &l.table).expect("relocate");
++                    check_words_valid(&w, &s.requirements, p)
++                        .unwrap_or_else(|e| panic!("{what}: L3: {e}"));
++                }
++            }
++        }
++        // The source's color as the source factor too: its term differs by channel, and a device
++        // without `dualSrcBlend` refuses it.
++        if p.fields().fragment.dual_src_blend {
++            continue;
++        }
++        let r = pipeline(F::SourceColor, F::OneMinusSourceColor, colors);
++        let what = format!("{venue_name} per-channel source factor");
++        let inputs = fragment_inputs(&r, p);
++        let e = match compile_with(&bc, "rt6_fill_rgba16float", p, &inputs) {
++            Err(e) => e,
++            Ok(f) => match link(&[&v, &f], &render(&r), p) {
++                Err(e) => e,
++                Ok(_) => panic!("{what}: linked"),
++            },
++        };
++        assert!(
++            matches!(&e, Error::Unsupported(u) if u.feature == Feature::DualSourceBlending),
++            "{what}: {e:?}"
++        );
++    }
++}
++
+ /// A bfloat attachment (`R16Bfloat`, `RG16Bfloat`, `RGBA16Bfloat`) takes the fixture's `float4`
+ /// and `half4` fills on every venue at either `textureWriteRoundingMode`: the function records
+ /// the attachment with the mode's rounding (`ExtendedRangeColor::nearest_even`), declares the raw
+diff --git a/docs/API.md b/docs/API.md
+index b8684b3b9de4cdc812ca1c49a29c8891d4dbbf0f..d248270e6fc81ac99a0deef420ab58a01df097c4 100644
+--- a/docs/API.md
++++ b/docs/API.md
+@@ -1080,8 +1080,15 @@ Where Metal's rules differ from Vulkan's, the pipeline gives Metal's answer:
+   writing `X = (Fs v + (1 - Fd) 384/510) 510/m` under an addition (`(1 + Fd)` under a
+   subtraction, `v` alone under a minimum or a maximum), Metal's source factor folded and its
+   destination factor Vulkan's, from a second output (the source's alpha or colour, which needs
+-  dual-source blending at attachment 0) or a constant (`BGR10_XR`'s destination alpha, 1), with
+-  `PrecisionNote::ExtendedRangeBlend`, and with `PrecisionNote::ExtendedRangeBlendWindow` where
++  dual-source blending at attachment 0) or a constant (`BGR10_XR`'s destination alpha, 1). Where
++  the pipeline takes no dual-source blending at a `BGR10_XR` attachment (no `dualSrcBlend`, or a
++  pass of several colours), the first output gives the factor itself: the source's alpha from its
++  alpha lane, and one minus the source's colour under a source factor the same in every channel,
++  or the source's colour under a source factor of zero, from its colour, the function writing the
++  source clamped to `[0, 1]` (or one minus it) and in the alpha lane the scale `Fs 510/m + 384/m`
++  (or `384/m`) that Vulkan's `SRC_ALPHA` source factor applies (`ONE_MINUS_SRC_COLOR` the
++  destination's); another blend reading the source's colour there needs dual-source blending.
++  Each blend carries `PrecisionNote::ExtendedRangeBlend`, and `PrecisionNote::ExtendedRangeBlendWindow` where
+   `X` can leave `[0, 1]` for a source in Metal's range. A blend whose factors read the destination's colour,
+   `BGRA10_XR`'s destination alpha, the blend colour or a second output of the function's own, or a
+   reverse subtraction, is refused (`Unsupported{Format}` at the color attachment).
