@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v11\n"
+const launchdPruneVersion = "p1-2-v13\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -139,11 +139,9 @@ var launchdDisabledLabels = []string{
 	"com.apple.sirittsd",
 	"com.apple.corespeechd",
 	"com.apple.generativeexperiencesd",
-	"com.apple.siriactionsd",
 	"com.apple.ospredictiond",
 	"com.apple.intelligentroutingd",
 	"com.apple.milod",
-	"com.apple.linkd",
 
 	// Cellular / Telephony / FaceTime / iMessage / Voicemail.
 	"com.apple.CommCenter",
@@ -261,6 +259,13 @@ var launchdDisabledLabels = []string{
 //	com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
 //	that dictation's availability changed, and asks again each time: a processor kept busy
 //	for as long as iOS runs.
+//	com.apple.siriactionsd: the Shortcuts app runs a shortcut by asking this daemon, which
+//	starts BackgroundShortcutRunner for it. With its job gone from the cache the lookup fails
+//	and every shortcut stops at an error the moment it is tapped (issue #734).
+//	com.apple.linkd: App Intents' metadata and connections. Shortcuts' action library lists
+//	the apps' own actions (the system apps' among them) from it, and runs them through it:
+//	without it the library has only Shortcuts' built-in Scripting actions, and the picker
+//	for adding actions is empty (issue #733). Both start only when Shortcuts asks for them.
 //	com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
 //	the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
 //	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). It keeps its eager RunAtLoad: see
@@ -288,6 +293,8 @@ var launchdReenabledLabels = []string{
 	"com.apple.nanoregistrylaunchd",
 	"com.apple.dasd",
 	"com.apple.assistantd",
+	"com.apple.siriactionsd",
+	"com.apple.linkd",
 	"com.apple.chronod",
 	"com.apple.locationd",
 	"com.apple.mobile.lockdown",
