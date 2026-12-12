@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="settings_delete_ipa">安装后删除 IPA 文件</string>
+    <string name="settings_delete_ipa_on">通过“安装 IPA”选择的文件，在 App 安装成功后删除</string>
+    <string name="settings_delete_ipa_off">保留 IPA 文件。可在安装记录中逐个删除</string>
+    <string name="ipa_delete_source">删除 IPA 文件</string>
+    <string name="ipa_source_deleted">IPA 文件已删除</string>
+    <string name="ipa_source_gone">IPA 文件已不存在</string>
+    <string name="ipa_source_changed">IPA 文件在选择后已变动，因此保留</string>
+    <string name="ipa_source_failed">无法删除 IPA 文件，请在文件管理器中删除</string>
+</resources>

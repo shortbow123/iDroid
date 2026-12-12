@@ -21,10 +21,12 @@ import android.widget.Toast;
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -92,6 +94,7 @@ final class Installer {
                     try {
                         store.save(j, "queued", "");
                         queue.put(j, u);
+                        remember(app, home, j.id, u, name);
                     } catch (IOException | RuntimeException e) {
                         Log.e(TAG, "Cannot queue IPA", e);
                         toast(app, app.getString(R.string.ipa_status_error));
@@ -106,6 +109,7 @@ final class Installer {
                     }
                 }
                 store.recover();
+                sweepNow(app, store, new IpaSources(home));
             } catch (IOException | RuntimeException e) {
                 Log.e(TAG, "IPA queue unavailable", e);
                 toast(app, app.getString(R.string.ipa_status_error));
@@ -227,6 +231,146 @@ final class Installer {
             Log.i(TAG, "Guest FIFO unavailable: " + e.getMessage());
             return false;
         }
+    }
+
+    // ---- the IPA file itself, once its app has installed (IpaSources) ----
+
+    /**
+     * Keeps a note of the file a job came from when iDroid may delete it: chosen with Settings →
+     * Install IPA, whose provider gave a write permission that InstallActivity kept. Whether it
+     * is deleted by itself or offered in the history is the switch's state at this moment.
+     */
+    private static void remember(Context c, File home, String job, Uri uri, String name) {
+        if (!writable(c, uri)) return;
+        boolean auto = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(IpaSources.DELETE_AFTER, false);
+        IpaSources sources = new IpaSources(home);
+        try {
+            sources.record(job, uri.toString(), name, sourceSize(c, uri), auto);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Cannot remember the IPA file of " + job, e);
+            if (!sources.needed(uri.toString(), job)) release(c, uri);
+        }
+    }
+
+    private static boolean writable(Context c, Uri uri) {
+        for (android.content.UriPermission p : c.getContentResolver().getPersistedUriPermissions())
+            if (p.getUri().equals(uri) && p.isWritePermission()) return true;
+        return false;
+    }
+
+    static void release(Context c, Uri uri) {
+        try {
+            c.getContentResolver().releasePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (SecurityException e) {
+            Log.i(TAG, "No kept permission for " + uri);
+        }
+    }
+
+    /** Settle every record against its job's stage. Only on the worker. */
+    private static void sweepNow(Context c, InstallJobs store, IpaSources sources) {
+        if (sources.all().isEmpty()) return;
+        Map<String, InstallJobs.Job> jobs = new HashMap<>();
+        for (InstallJobs.Job j : store.list()) jobs.put(j.id, j);
+        for (IpaSources.Source s : sources.all()) {
+            InstallJobs.Job j = jobs.get(s.job);
+            try {
+                switch (IpaSources.action(s, j == null ? null : j.stage, j != null && j.finished())) {
+                    case DROP:
+                        sources.drop(s.job);
+                        if (!sources.needed(s.uri, s.job)) release(c, Uri.parse(s.uri));
+                        break;
+                    case DELETE:
+                        delete(c, sources, s);
+                        break;
+                    default:
+                        break;
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "Cannot settle the IPA file of " + s.job, e);
+            }
+        }
+    }
+
+    /** The one queue for IPA work (unpacking, recovery): this part's work goes through it too. */
+    private static void onWorker(Runnable work) {
+        worker.execute(work);
+    }
+
+    /**
+     * Settle what is due for the current device: when iDroid starts (MainActivity), and from
+     * the install history's timer while it is open.
+     */
+    static void sweep(Context context) {
+        Device device = Device.current(context);
+        if (device.ios()) sweep(context, device.home(context));
+    }
+
+    static void sweep(Context context, File home) {
+        Context c = context.getApplicationContext();
+        onWorker(() -> sweepNow(c, new InstallJobs(home), new IpaSources(home)));
+    }
+
+    /** From the install history: the user asked to delete the IPA file of an installed job. */
+    static void deleteSource(Context context, File home, String job) {
+        Context c = context.getApplicationContext();
+        onWorker(() -> {
+            IpaSources sources = new IpaSources(home);
+            IpaSources.Source s = sources.get(job);
+            if (s == null) return;
+            for (InstallJobs.Job j : new InstallJobs(home).list()) {
+                if (!j.id.equals(job)) continue;
+                if (IpaSources.action(s, j.stage, j.finished()) == IpaSources.Action.OFFER) {
+                    try { delete(c, sources, s); }
+                    catch (IOException | RuntimeException e) { Log.w(TAG, "Cannot delete the IPA file of " + job, e); }
+                }
+                return;
+            }
+        });
+    }
+
+    /**
+     * Deletes the file a record names, if it is still the one that was installed (the same
+     * name and size as when it was chosen), and records how that went.
+     */
+    private static void delete(Context c, IpaSources sources, IpaSources.Source s) throws IOException {
+        Uri uri = Uri.parse(s.uri);
+        String state, note = "";
+        try {
+            String name = displayName(c, uri);
+            long size = sourceSize(c, uri);
+            if (name == null && size < 0) {
+                state = "gone";
+            } else if ((!s.name.isEmpty() && name != null && !s.name.equals(name)) || (s.size >= 0 && size >= 0 && s.size != size)) {
+                state = "changed";
+            } else if (android.provider.DocumentsContract.isDocumentUri(c, uri)
+                    ? android.provider.DocumentsContract.deleteDocument(c.getContentResolver(), uri)
+                    : c.getContentResolver().delete(uri, null, null) > 0) {
+                state = "deleted";
+            } else {
+                state = "failed";
+            }
+        } catch (FileNotFoundException e) {
+            state = "gone";
+        } catch (SecurityException | UnsupportedOperationException | IllegalArgumentException e) {
+            state = "failed";
+            note = e.getMessage();
+        }
+        Log.i(TAG, "IPA file of " + s.job + ": " + state + (note == null || note.isEmpty() ? "" : " (" + note + ")"));
+        sources.set(s, state, note);
+        if (!sources.needed(s.uri, s.job)) release(c, uri);
+    }
+
+    /** The size the provider gives the file, or -1 (its own helper: the unpacking's may change). */
+    private static long sourceSize(Context c, Uri u) {
+        try (Cursor cur = c.getContentResolver().query(u, new String[] {OpenableColumns.SIZE}, null, null, null)) {
+            if (cur != null && cur.moveToFirst() && !cur.isNull(0)) return cur.getLong(0);
+        } catch (SecurityException e) {
+            throw e;  // not "gone": the permission is
+        } catch (RuntimeException e) {
+            Log.i(TAG, "no size for " + u + ": " + e);
+        }
+        return -1;
     }
 
     private static void toast(Context c, String text) {
