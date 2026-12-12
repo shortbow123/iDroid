@@ -38,6 +38,20 @@ void logf(const char* fmt, ...) {
   fputc('\n', stderr);
   abort();
 }
+namespace trap {
+// The guest's memory as bsd_lock reaches it (bsd_sysctl.cpp's copy_in and copy_out, whose
+// process_vm_* calls need the rest of the kernel): the guest's range alone, copied here.
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  if (!vm::range_in_guest(src, n)) return false;
+  memcpy(dst, reinterpret_cast<const void*>(src), n);
+  return true;
+}
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!vm::range_in_guest(dst, n)) return false;
+  memcpy(reinterpret_cast<void*>(dst), src, n);
+  return true;
+}
+}  // namespace trap
 }  // namespace idroid
 
 using namespace idroid;

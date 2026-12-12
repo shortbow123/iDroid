@@ -241,6 +241,20 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
     ILOG(kPath, "open %s (disk image %s) -> %d", host_path, image, fd);
     return fd < 0 && errno == ENOENT ? Sys::fail(d::ENXIO_) : host(fd);
   }
+  // Android writes the host-side FIFO. Only the guest installer gets a read endpoint.
+  // Keep it outside the mounted root: guest and host share a Linux uid.
+  if (!strcmp(host_path, "/dev/idroid-quick-actions")) {
+    if (strcmp(g_exe_path, "/usr/libexec/idroid-installd") || (lflags & O_ACCMODE) != O_RDONLY)
+      return Sys::fail(d::EACCES_);
+    char fifo[path::kMax];
+    if (snprintf(fifo, sizeof fifo, "%s/../quick-actions.fifo", path::root()) >= static_cast<int>(sizeof fifo))
+      return Sys::fail(d::ENAMETOOLONG_);
+    if (mkfifo(fifo, 0600) != 0 && errno != EEXIST) return Sys::fail(d::err(errno));
+    struct stat st;
+    if (lstat(fifo, &st) != 0 || !S_ISFIFO(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0077))
+      return Sys::fail(d::EACCES_);
+    return host(open(fifo, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (lflags & O_NONBLOCK)));
+  }
   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
   if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
@@ -1681,40 +1695,23 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return copy_out(a[1], &rl, 16) ? Sys::ok() : Sys::fail(d::EFAULT_);
     }
     case B_sigsuspend: case B_sigsuspend_nocancel: {
-      // No guest signals are delivered yet: the thread waits for good (dispatch_main).
-      static uint32_t never = 0;
-      while (true) syscall(SYS_futex, &never, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+      int err = guest_sigsuspend(c.th, static_cast<uint32_t>(a[0]));
+      return err ? Sys::fail(err) : Sys::ok();
     }
     case B_sigaction: {
-      // Guest handler delivery is not implemented yet, but propagate SIG_DFL/SIG_IGN on
-      // signals whose disposition directly controls Linux kernel behavior (pipes and tty job control).
-      int dsig = static_cast<int>(a[0]);
-      int lsig = proc::darwin_signal_to_linux(dsig);
-      bool sync_host = (lsig == SIGPIPE || lsig == SIGTTOU || lsig == SIGTTIN || lsig == SIGTSTP);
-      uint64_t h = 0;
-      if (sync_host && a[1] && !copy_in(&h, a[1], 8)) return Sys::fail(d::EFAULT_);
-      if (a[2]) {
-        uint8_t old[16] = {};
-        if (sync_host) {
-          struct sigaction old_sa{};
-          if (sigaction(lsig, nullptr, &old_sa) == 0 && old_sa.sa_handler == SIG_IGN) {
-            uint64_t ign = 1;
-            memcpy(old, &ign, 8);
-          }
-        }
-        if (!copy_out(a[2], old, sizeof old)) return Sys::fail(d::EFAULT_);
-      }
-      if (sync_host && a[1] && (h == 0 || h == 1)) signal(lsig, h == 1 ? SIG_IGN : SIG_DFL);
-      return Sys::ok();
+      int err = guest_sigaction(static_cast<int>(a[0]), a[1], a[2]);
+      return err ? Sys::fail(err) : Sys::ok();
     }
-    case B_sigprocmask: case B_sigaltstack: case B___pthread_sigmask:
-    case B___sigwait: {
-      // Guest signal delivery is not there yet; record nothing, succeed.
-      const uint8_t none[16] = {};
-      if ((n == B_sigprocmask || n == B___pthread_sigmask) && a[2] && !copy_out(a[2], none, 4))
-        return Sys::fail(d::EFAULT_);
-      return Sys::ok();
+    case B_sigprocmask: case B___pthread_sigmask: {
+      int err = guest_sigprocmask(c.th, static_cast<int>(a[0]), a[1], a[2]);
+      return err ? Sys::fail(err) : Sys::ok();
     }
+    case B_sigaltstack: {
+      int err = guest_sigaltstack(c.th, a[0], a[1]);
+      return err ? Sys::fail(err) : Sys::ok();
+    }
+    case B___sigwait:
+      return Sys::ok();
     case B_kill: return proc::kill(c, a);
     case B___pthread_kill:
       ILOG(kMissing, "%s(%llu, %llu)", bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1]);
