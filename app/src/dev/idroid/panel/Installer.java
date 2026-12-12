@@ -138,8 +138,8 @@ final class Installer {
         return -1;
     }
 
-    /** A byte into the daemon's FIFO; nothing if nobody reads it (iOS not running yet). */
-    private static void wake(File fifo) {
+    /** A byte into a daemon's FIFO (this one's, the wallpaper's); nothing if nobody reads it (iOS not running yet). */
+    static void wake(File fifo) {
         try {
             FileDescriptor fd = Os.open(fifo.getPath(), OsConstants.O_WRONLY | OsConstants.O_NONBLOCK, 0);
             try {
@@ -148,7 +148,7 @@ final class Installer {
                 Os.close(fd);
             }
         } catch (ErrnoException | IOException e) {
-            Log.i(TAG, "installer not running (" + e.getMessage() + "): it looks when iOS starts");
+            Log.i(TAG, "nobody reads " + fifo.getParentFile().getName() + " (" + e.getMessage() + "): its daemon looks when iOS starts");
         }
     }
 

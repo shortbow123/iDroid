@@ -97,6 +97,7 @@ public final class MainActivity extends Activity {
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
         Kernel.endListener = end;
         TorchLink.start(this);    // the phone's camera LED, for the iOS running here
+        Wallpaper.start(this);    // Android's wallpaper as iOS's, where the settings say so
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen, under the system bars and around a camera cutout, as the
         // phone's own panel goes around its.
@@ -439,6 +440,7 @@ public final class MainActivity extends Activity {
         sound = startSound;
         new Thread(() -> {  // (it looks for a running system over the network first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
+            Wallpaper.syncNow(app);  // before the boot too, so iOS finds the picture when it starts
             BootStats previous = Kernel.stats;
             Kernel.State state = Kernel.boot(app);
             BootStats current = Kernel.stats;

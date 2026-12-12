@@ -520,6 +520,7 @@ func pruneLaunchdDocFor(doc map[string]any, watch bool) {
 // GuestFiles installs the bundled daemons in /usr/libexec before launchd starts.
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
+const wallpaperJobKey = "/System/Library/LaunchDaemons/dev.idroid.wallpaperd.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
 func installerJob() map[string]any {
@@ -532,6 +533,21 @@ func installerJob() map[string]any {
 		"ProcessType":      "Background",
 	}
 }
+
+// The wallpaper daemon (guest/wallpaper) shows the image the app put at wallpaperImage
+// (app/src/.../Wallpaper.java) as the Home Screen's wallpaper. Not kept alive: it waits for
+// images for as long as iOS runs, and one that ended is not worth a restart every 10 s.
+func wallpaperJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.wallpaperd",
+		"ProgramArguments": []any{"/usr/libexec/idroid-wallpaperd"},
+		"UserName":         "mobile",
+		"RunAtLoad":        true,
+		"ProcessType":      "Background",
+	}
+}
+
+const wallpaperImage = "private/var/mobile/Media/iDroidWallpaper/image.jpg"
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
 // missing or differ (`fwprep data`, and `fwprep job`, which the app runs before each boot).
@@ -570,8 +586,10 @@ func ensureOwnJobs(root string) error {
 }
 
 // ownJobs puts iDroid's jobs into a cache's LaunchDaemons: the installer always, the DNS
-// stand-in where its binary is (and mDNSResponder then gives up its service). Says whether
-// anything changed.
+// stand-in where its binary is (and mDNSResponder then gives up its service), and the
+// wallpaper daemon where its binary is. The Photos poster extension, which PosterBoard has
+// draw the wallpaper daemon's image, is no longer pruned (launchdDisabledAppExtensions), so
+// nothing has to come back for it. Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	want := installerJob()
 	changed := !reflect.DeepEqual(lds[installerJobKey], want)
@@ -598,6 +616,15 @@ func ownJobs(root string, lds map[string]any) bool {
 	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
 		delete(lds, dnsJobKey)
 		services[service] = true
+		changed = true
+	}
+	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-wallpaperd"))
+	if err == nil {
+		job := wallpaperJob()
+		changed = changed || !reflect.DeepEqual(lds[wallpaperJobKey], job)
+		lds[wallpaperJobKey] = job
+	} else if os.IsNotExist(err) && lds[wallpaperJobKey] != nil {
+		delete(lds, wallpaperJobKey)
 		changed = true
 	}
 	return changed

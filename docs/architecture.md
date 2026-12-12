@@ -213,6 +213,17 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   the root; the guest daemon `dev.idroid.installd` (`guest/installer/idroid-installd.m`)
   creates its containers, moves it in, and triggers an app database rebuild so it appears on
   the last Home Screen page. Only unencrypted apps run (App Store downloads are encrypted).
+- **Wallpaper (`Wallpaper.java`, `SettingsActivity.java`, `guest/wallpaper/`).** The app's
+  settings can make Android's wallpaper, or a chosen picture, iOS's Home Screen wallpaper.
+  The app writes the picture, cut to the phone's panel, to
+  `/private/var/mobile/Media/iDroidWallpaper/image.jpg` in the root; the guest daemon
+  `dev.idroid.wallpaperd` (`guest/wallpaper/idroid-wallpaperd.m`) asks PosterBoard to show it
+  (PosterBoardServices' `PRSExternalSystemService`). Following Android's own wallpaper works
+  before Android 13 only (later versions give the wallpaper to apps with access to all files
+  alone, which the app does not ask for); a live wallpaper has no picture to take. The Photos
+  poster extension draws the picture; fwprep's prune leaves its launchd job in place, and
+  `fwprep job` adds the daemon's own job where the daemon is. The settings show it for the
+  iPhone only.
 
 ## Guest networking
 
@@ -296,6 +307,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
+| `guest/wallpaper/` | wallpaper daemon inside iOS (`idroid-wallpaperd`): shows the picture the app chose on the Home Screen (`scripts/build-wallpaper.sh`) |
 | `gpu/` | hardware rendering: `gpu-host`, patches to `reims-vgpu` and `metal2vulkan`, Metal bundle compat stubs, device records, tests & perf scripts ([gpu/README.md](../gpu/README.md)) |
 | `app/` | the Android app (`dev.idroid.panel`, plain Java + JNI) |
 | `scripts/` | build, run, boot, demo, test, and symbolication scripts; `device.sh` defines `IDROID_TARGET` (`shell`, `app` or `local`) |

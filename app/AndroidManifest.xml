@@ -20,6 +20,9 @@
     <!-- iOS's haptics (HapticLink). -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Android's wallpaper as iOS's (Wallpaper), where the settings say so: before Android 13
+         an app may read the wallpaper with this; from 13 on it may not, and a picture is chosen. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
     <application
         android:label="iDroid"

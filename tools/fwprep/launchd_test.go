@@ -500,3 +500,79 @@ func TestSharingdServesTheShareSheet(t *testing.T) {
 		t.Error("sharingd still disabled on a root that had it so")
 	}
 }
+
+// The wallpaper daemon's job follows the daemon, and the prune leaves the poster extensions
+// the daemon's image is drawn by (PhotosPosterProvider among them) where they are.
+func TestWallpaperJob(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	daemon := filepath.Join(root, "usr/libexec/idroid-wallpaperd")
+	for _, file := range []string{cache, daemon} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const mercury = "/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex"
+	const photosExt = "/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex"
+	photos := map[string]any{"_executablePath": "photos"}
+	if err := writePlist(cache, map[string]any{
+		"AppExtensions": map[string]any{mercury: map[string]any{"_executablePath": "mercury"}, photosExt: photos},
+		"LaunchDaemons": map[string]any{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneLaunchdCache(root); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (jobs, appex map[string]any) {
+		t.Helper()
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc["LaunchDaemons"].(map[string]any), doc["AppExtensions"].(map[string]any)
+	}
+	steps := []struct {
+		name    string
+		change  func() error
+		wantJob bool
+	}{
+		{"no daemon", func() error { return nil }, false},
+		{"the daemon", func() error { return os.WriteFile(daemon, nil, 0o755) }, true},
+		{"again", func() error { return nil }, true},
+		{"the daemon gone", func() error { return os.Remove(daemon) }, false},
+	}
+	for _, step := range steps {
+		if err := step.change(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureOwnJobs(root); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		jobs, appex := read()
+		if step.wantJob != reflect.DeepEqual(jobs[wallpaperJobKey], wallpaperJob()) || (!step.wantJob && jobs[wallpaperJobKey] != nil) {
+			t.Errorf("%s: wallpaper job %#v", step.name, jobs[wallpaperJobKey])
+		}
+		if !reflect.DeepEqual(appex[photosExt], photos) || appex[mercury] == nil {
+			t.Errorf("%s: poster extensions %#v", step.name, appex)
+		}
+	}
+
+	// A cache made again from the firmware's carries the job when the daemon is there.
+	if err := os.WriteFile(daemon, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "System/Library/xpc/.launchd.pruned")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneLaunchdCache(root); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, _ := read(); !reflect.DeepEqual(jobs[wallpaperJobKey], wallpaperJob()) {
+		t.Errorf("re-pruned cache: wallpaper job %#v", jobs[wallpaperJobKey])
+	}
+}

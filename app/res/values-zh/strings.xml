@@ -165,6 +165,24 @@
     <string name="settings_boot_log">iOS 启动时显示日志</string>
     <string name="settings_boot_log_off">关闭</string>
     <string name="settings_boot_log_on">开启：从下次启动 iOS 起，显示它启动的程序</string>
+    <!-- 把 Android 的壁纸或一张图片用作 iOS 的壁纸（Wallpaper）。 -->
+    <string name="settings_wallpaper">iOS 壁纸</string>
+    <string name="wallpaper_follow">使用 Android 的壁纸</string>
+    <string name="wallpaper_follow_on">已开启：主屏幕随它变化</string>
+    <string name="wallpaper_follow_off">已关闭</string>
+    <string name="wallpaper_follow_denied">没有读取 Android 壁纸的权限。</string>
+    <string name="wallpaper_follow_failed">无法读取 Android 的壁纸。</string>
+    <string name="wallpaper_live">Android 正在使用动态壁纸，没有可用的图片。</string>
+    <string name="wallpaper_picture">选择图片</string>
+    <string name="wallpaper_picture_detail">用作 iOS 主屏幕的壁纸</string>
+    <string name="wallpaper_picture_failed">无法读取这张图片。</string>
+    <string name="wallpaper_working">正在处理图片…</string>
+    <string name="wallpaper_sent">已发送到 iOS 主屏幕</string>
+    <string name="wallpaper_no_follow">Android 13 及以上版本不允许 App 读取壁纸本身：请在这里选择它的图片。</string>
+    <string name="wallpaper_restart_title">重新启动 iOS？</string>
+    <string name="wallpaper_restart_body">iOS 需要重新启动一次才能显示来自 Android 的图片。iOS 中打开的 App 会被关闭。</string>
+    <string name="wallpaper_restart_now">重新启动</string>
+    <string name="wallpaper_restart_later">以后</string>
     <string name="settings_about">关于</string>
     <string name="settings_licenses">开源许可</string>
     <string name="about_body">iDroid 在一个 Android App 里运行 iPhone 的系统 iOS，直接跑在这台设备的处理器上。</string>

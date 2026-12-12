@@ -252,6 +252,14 @@ final class Kernel {
             android.os.SystemClock.sleep(50);
     }
 
+    /**
+     * Is iOS running, from this or an earlier app process? Not for the main thread: it asks
+     * over the network, and waits for a boot under way.
+     */
+    static synchronized boolean running() {
+        return (process != null && process.isAlive()) || panelAnswers();
+    }
+
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
         TorchLink.turnOff();
