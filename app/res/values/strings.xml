@@ -152,6 +152,12 @@
     <string name="settings_device_current">running now</string>
     <string name="settings_device_switch">Switch to %1$s?</string>
     <string name="settings_device_switch_detail">%1$s is powered off; what is on it stays. A device without firmware yet downloads its own first.</string>
+    <string name="settings_nav_bar">Android navigation bar</string>
+    <string name="settings_nav_bar_on">Shown below the screen: a swipe up from the screen\'s bottom edge is always iOS\'s, one from the bar Android\'s</string>
+    <string name="settings_nav_bar_off">Hidden; a swipe up from the bottom edge brings it back for a moment, and the next one is Android\'s</string>
+    <string name="settings_status_bar">Android status bar</string>
+    <string name="settings_status_bar_on">Shown above the screen: a swipe down from the screen\'s top edge is always iOS\'s, one from the bar Android\'s</string>
+    <string name="settings_status_bar_off">Hidden; a swipe down from the top edge brings it back for a moment, and the next one is Android\'s</string>
     <string name="settings_pip">Picture-in-picture</string>
     <string name="settings_pip_on">Show the %1$s in a small window when you go Home on Android</string>
     <string name="settings_pip_off">Send the %1$s to the background when you go Home on Android</string>

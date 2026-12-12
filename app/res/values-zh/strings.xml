@@ -150,6 +150,12 @@
     <string name="settings_device_current">当前运行</string>
     <string name="settings_device_switch">切换到 %1$s？</string>
     <string name="settings_device_switch_detail">%1$s 会关机，里面的数据保留。还没有固件的设备会先下载自己的固件。</string>
+    <string name="settings_nav_bar">安卓导航栏</string>
+    <string name="settings_nav_bar_on">显示在屏幕下方：从屏幕底边上滑总是交给 iOS，从导航栏上滑交给安卓</string>
+    <string name="settings_nav_bar_off">隐藏；从底部边缘上滑会让它短暂出现，紧接着的下一次上滑交给安卓</string>
+    <string name="settings_status_bar">安卓状态栏</string>
+    <string name="settings_status_bar_on">显示在屏幕上方：从屏幕顶边下滑总是交给 iOS，从状态栏下滑交给安卓</string>
+    <string name="settings_status_bar_off">隐藏；从顶部边缘下滑会让它短暂出现，紧接着的下一次下滑交给安卓</string>
     <string name="settings_pip">画中画</string>
     <string name="settings_pip_on">返回安卓桌面时，在小窗中显示 %1$s</string>
     <string name="settings_pip_off">返回安卓桌面时，将 %1$s 放到后台</string>
