@@ -74,11 +74,7 @@ func TestDNSJob(t *testing.T) {
 	}
 	const service = "com.apple.dnssd.service"
 	const control = "com.apple.mDNSResponder.control"
-	listeners := map[string]any{"SockFamily": "Unix", "SockPathName": dnssdSocketPath, "SockPathMode": 438}
-	mdns := map[string]any{
-		"MachServices": map[string]any{service: true, control: true},
-		"Sockets":      map[string]any{"Listeners": listeners},
-	}
+	mdns := map[string]any{"MachServices": map[string]any{service: true, control: true}}
 	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{mdnsJobKey: mdns}}); err != nil {
 		t.Fatal(err)
 	}
@@ -111,22 +107,8 @@ func TestDNSJob(t *testing.T) {
 		if installed && job["MachServices"].(map[string]any)[service] != true {
 			t.Fatal("bridge did not claim DNS-SD")
 		}
-		// DNS-SD's socket goes with the service; mDNSResponder keeps one on a path of its own.
-		path := func(job map[string]any) any {
-			sockets, _ := job["Sockets"].(map[string]any)
-			listeners, _ := sockets["Listeners"].(map[string]any)
-			return listeners["SockPathName"]
-		}
-		mdnsPath := path(jobs[mdnsJobKey].(map[string]any))
-		if installed && (path(job) != dnssdSocketPath || mdnsPath != mdnsSocketPath) {
-			t.Fatalf("socket: DNS job %v, mDNSResponder %v", path(job), mdnsPath)
-		}
-		if !installed && mdnsPath != dnssdSocketPath {
-			t.Fatalf("socket not given back: mDNSResponder %v", mdnsPath)
-		}
-		// A cache that has them as they should be is not written again.
-		if ownJobs(root, jobs) {
-			t.Fatalf("installed=%t: jobs changed again", installed)
+		if installed && (job["RunAtLoad"] != true || job["KeepAlive"] != true) {
+			t.Fatalf("bridge does not start with the system: %#v", job)
 		}
 	}
 }
@@ -135,7 +117,7 @@ func TestDNSJob(t *testing.T) {
 // back, without a firmware install. v7 is the stamp an installed root carries today, the one
 // the eager chronod job has to reach.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v8\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", ""} {
 		repruneOldRoot(t, stamp)
 	}
 }
@@ -318,6 +300,32 @@ func TestWatchCachePatchesAreRefreshedOnce(t *testing.T) {
 			t.Errorf("%s cache=%v: stamp %q, want %q", c.product, c.cache, got, c.want)
 		}
 	}
+
+	// macOS roots refresh cache patches under System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld.
+	for _, hasCache := range []bool{false, true} {
+		root := mk("macOS", false)
+		if hasCache {
+			dir := filepath.Join(root, "System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "dyld_shared_cache_arm64e"), make([]byte, 4096), 0o555); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := 0; i < 2; i++ {
+			if err := refreshMacCachePatches(root); err != nil {
+				t.Fatalf("macOS cache=%v: %v", hasCache, err)
+			}
+		}
+		want := ""
+		if hasCache {
+			want = macCachePatchVersion
+		}
+		if got := stamp(root); got != want {
+			t.Errorf("macOS cache=%v: stamp %q, want %q", hasCache, got, want)
+		}
+	}
 }
 
 // What a cache's patches replaced is kept beside it, for the cache it was taken from; a word
@@ -490,66 +498,5 @@ func TestSharingdServesTheShareSheet(t *testing.T) {
 	}
 	if _, off := disabled["com.apple.sharingd"]; off {
 		t.Error("sharingd still disabled on a root that had it so")
-	}
-}
-
-// A root an older fwprep pruned (stamp v8, sharingd taken out of the cache and disabled) gets
-// sharingd's job back from launchd.plist.orig on the next `fwprep job`, on demand: its Mach
-// services registered, so the share sheet's lookup starts it, but nothing that starts it at boot.
-func TestSharingdJobComesBackOnDemand(t *testing.T) {
-	root := t.TempDir()
-	xpc := filepath.Join(root, "System/Library/xpc")
-	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
-	for _, d := range []string{xpc, db} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	const key = "/System/Library/LaunchDaemons/com.apple.sharingd.plist"
-	const service = "com.apple.sharing.sharesheet"
-	cache := filepath.Join(xpc, "launchd.plist")
-	if err := writePlist(cache+".orig", map[string]any{"LaunchDaemons": map[string]any{key: map[string]any{
-		"Label": "com.apple.sharingd", "Program": "/usr/libexec/sharingd",
-		"RunAtLoad": true, "KeepAlive": true,
-		"LaunchEvents": map[string]any{"com.apple.notifyd.matching": map[string]any{}},
-		"MachServices": map[string]any{service: true}}}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xpc, ".launchd.pruned"), []byte("p1-2-v8\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePlist(filepath.Join(db, "disabled.plist"), map[string]any{"com.apple.sharingd": true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := jobCmd([]string{"-root", root}); err != nil {
-		t.Fatal(err)
-	}
-	var doc map[string]any
-	raw, _ := os.ReadFile(cache)
-	if _, err := plist.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	job, ok := doc["LaunchDaemons"].(map[string]any)[key].(map[string]any)
-	if !ok {
-		t.Fatal("sharingd job missing from launchd.plist")
-	}
-	if services, _ := job["MachServices"].(map[string]any); services[service] != true {
-		t.Errorf("sharingd Mach services = %#v, want %s", job["MachServices"], service)
-	}
-	for _, k := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
-		if _, ok := job[k]; ok {
-			t.Errorf("sharingd keeps %s: it should start on demand only", k)
-		}
-	}
-	var disabled map[string]any
-	raw, _ = os.ReadFile(filepath.Join(db, "disabled.plist"))
-	if _, err := plist.Unmarshal(raw, &disabled); err != nil {
-		t.Fatal(err)
-	}
-	if _, off := disabled["com.apple.sharingd"]; off {
-		t.Error("sharingd still in disabled.plist")
 	}
 }

@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v9\n"
+const launchdPruneVersion = "p1-2-v10\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -228,8 +228,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.networkserviceproxy",
 	"com.apple.symptomsd",
 	"com.apple.pfd",
-	"com.apple.donotdisturbd",
-	"com.apple.liveactivitiesd",
 	"com.apple.mediaanalysisd",
 	"com.apple.photoanalysisd",
 
@@ -277,9 +275,12 @@ var launchdDisabledLabels = []string{
 //	socket launchd makes for it, and without it a new name is not kept.
 //	com.apple.sharingd: it also serves the share sheet's activity list (the Mach service
 //	com.apple.sharing.sharesheet). Without it every app's share sheet presents empty: its
-//	chrome is UIKit's, and the lookup of the service fails (issue #471). It starts on demand
-//	only, like the other pruned jobs (no RunAtLoad, KeepAlive or LaunchEvents): the first
-//	share sheet starts it, not the boot.
+//	chrome is UIKit's, and the lookup of the service fails (issue #471).
+//	com.apple.donotdisturbd: Focus. Settings' Focus pane reads the modes from its
+//	com.apple.donotdisturb.service: without it the list is empty and no Focus can be set.
+//	com.apple.liveactivitiesd: Live Activities (ActivityKit). The Clock's timers and alarms
+//	are AlarmKit's, which alerts through a Live Activity: without it a timer that ends
+//	shows nothing, and an app's activity never shows on the Lock Screen.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -290,6 +291,8 @@ var launchdReenabledLabels = []string{
 	"com.apple.locationd",
 	"com.apple.mobile.lockdown",
 	"com.apple.sharingd",
+	"com.apple.donotdisturbd",
+	"com.apple.liveactivitiesd",
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
@@ -447,18 +450,24 @@ var watchDisabledLabels = []string{
 	"com.apple.locationd",
 }
 
-// isWatch says whether the root's firmware is watchOS (SystemVersion.plist's ProductName).
-func isWatch(root string) bool {
+// productName returns SystemVersion.plist's ProductName for root, or "" if unavailable.
+func productName(root string) string {
 	b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
 	if err != nil {
-		return false
+		return ""
 	}
 	var sv struct{ ProductName string }
 	if _, err := plist.Unmarshal(b, &sv); err != nil {
-		return false
+		return ""
 	}
-	return sv.ProductName == "Watch OS"
+	return sv.ProductName
 }
+
+// isWatch says whether the root's firmware is watchOS (SystemVersion.plist's ProductName).
+func isWatch(root string) bool { return productName(root) == "Watch OS" }
+
+// isMac says whether the root's firmware is macOS (SystemVersion.plist's ProductName).
+func isMac(root string) bool { return productName(root) == "macOS" }
 
 // disabledLabels are the labels disabled on the root's kind of device.
 func disabledLabels(watch bool) []string {
@@ -560,30 +569,9 @@ func ensureOwnJobs(root string) error {
 	return nil
 }
 
-// DNS-SD's local socket, where libinfo's getaddrinfo and DNSServiceQueryRecord/GetAddrInfo
-// callers ask (#210). launchd makes it for the job that lists it under Sockets: mDNSResponder's
-// job, as Apple publishes it, lists it as "Listeners" and checks it in by that name. With the
-// DNS stand-in in place the stand-in gets it, and mDNSResponder, which keeps multicast DNS
-// (Bonjour), gets the same socket on a path of its own, where the stand-in hands it what it
-// does not answer itself. Without a launchd socket mDNSResponder would unlink the path and
-// bind one itself.
-const dnssdSocketPath = "/var/run/mDNSResponder"
-const mdnsSocketPath = "/var/run/mDNSResponder.firmware"
-
-// listenersAt moves a job's "Listeners" socket from one path to another. Says whether it did.
-func listenersAt(job map[string]any, from, to string) bool {
-	sockets, _ := job["Sockets"].(map[string]any)
-	listeners, _ := sockets["Listeners"].(map[string]any)
-	if listeners == nil || listeners["SockPathName"] != from {
-		return false
-	}
-	listeners["SockPathName"] = to
-	return true
-}
-
 // ownJobs puts iDroid's jobs into a cache's LaunchDaemons: the installer always, the DNS
-// stand-in where its binary is (and mDNSResponder then gives up its service and its socket).
-// Says whether anything changed.
+// stand-in where its binary is (and mDNSResponder then gives up its service). Says whether
+// anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	want := installerJob()
 	changed := !reflect.DeepEqual(lds[installerJobKey], want)
@@ -593,30 +581,23 @@ func ownJobs(root string, lds map[string]any) bool {
 	const service = "com.apple.dnssd.service"
 	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	if err == nil && services != nil {
+		// Started with the system, not by its first DNS-SD request: libc's lookups reach
+		// mDNSResponder through its own socket, and resolve only once idroid-dns has published
+		// en0's service with its server (guest/dns/idroid-dns.c).
 		job := map[string]any{
 			"Label":            "dev.idroid.dns",
 			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
 			"UserName":         "mobile",
 			"MachServices":     map[string]any{service: true},
-			"Sockets": map[string]any{"Listeners": map[string]any{
-				"SockFamily":   "Unix",
-				"SockPathName": dnssdSocketPath,
-				"SockPathMode": uint64(0o666),
-			}},
-			// Up from boot: where launchd cannot hand it the socket, the daemon binds it
-			// itself, and a client that connects there first (getaddrinfo) would otherwise
-			// find nothing until something asked for the Mach service.
-			"RunAtLoad": true,
-			"KeepAlive": true,
+			"RunAtLoad":        true,
+			"KeepAlive":        true,
 		}
-		changed = listenersAt(mdns, dnssdSocketPath, mdnsSocketPath) || changed
 		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
 		delete(services, service)
 		lds[dnsJobKey] = job
 	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
 		delete(lds, dnsJobKey)
 		services[service] = true
-		listenersAt(mdns, mdnsSocketPath, dnssdSocketPath)
 		changed = true
 	}
 	return changed
@@ -628,6 +609,11 @@ func jobCmd(args []string) error {
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
+	}
+	// macOS has its own offline launchd pruning (pruneMacLaunchd) and no iOS guest daemons,
+	// so `fwprep job` only refreshes shared-cache patches for roots prepared by an older build.
+	if isMac(*root) {
+		return refreshMacCachePatches(*root)
 	}
 	// A root prepared by an older fwprep gets this one's daemon lists without a firmware
 	// install. The disabled overrides first, then the cache, which is made again from .orig
