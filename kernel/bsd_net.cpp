@@ -32,6 +32,7 @@
 #include "path.h"
 #include "trap.h"
 #include "vm.h"
+#include "wifi.h"
 
 namespace idroid { extern char g_exe_path[1024]; }
 
@@ -671,9 +672,10 @@ Sys open_socket(int domain, int type, int protocol) {
     return host(fd);
   }
   if (domain == 17) return open_route_socket(type);  // Darwin PF_ROUTE
-  // PF_SYSTEM: configd needs an event socket even when no events arrive.
+  // PF_SYSTEM: configd needs an event socket even when no events arrive. With Android's
+  // Wi-Fi bridged (wifi.h), wifid and configd get its 802.11 events on it.
   if (domain == 32 && protocol == 1) {
-    int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    int fd = wifi::enabled() ? wifi::open_kev_socket() : eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (fd >= 0) set_inert_ctl(fd, false);
     return host(fd);
   }
@@ -1124,7 +1126,10 @@ bool net_route_fd(int fd) {
          !memcmp(&local, &peer, len);
 }
 
-void net_fd_closed(int fd) { set_inert_ctl(fd, false); }
+void net_fd_closed(int fd) {
+  set_inert_ctl(fd, false);
+  wifi::on_fd_closed(fd);
+}
 
 // A private loopback socket's name goes when its last descriptor does (in any process: a
 // duplicate keeps it): net_lo_closing gives its port before a close, net_lo_closed takes the

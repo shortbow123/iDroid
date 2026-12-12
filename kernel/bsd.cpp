@@ -44,6 +44,7 @@
 #include "proc.h"
 #include "trap.h"
 #include "vm.h"
+#include "wifi.h"
 #include "gen/trap_names.inc"
 
 namespace idroid { extern char g_exe_path[1024]; }
@@ -1454,9 +1455,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return host(ioctl(fd, 0x5410u, &hpgrp));
       }
       Sys net_res;
+      if (wifi::handle_ioctl(fd, req, a[2], &net_res)) return net_res;  // Apple80211, bridge on
       if (net_ioctl(fd, req, a[2], &net_res)) return net_res;
       switch (req) {
         case 0x800c6502u:  // SIOCSKEVFILT: the kernel event socket's filter
+          if (wifi::set_kev_filter(fd, a[2], &net_res)) return net_res;
           return Sys::ok();
         case 0xc0644e03u:  // CTLIOCGINFO (struct ctl_info: id, name[96]): any name has id 1
           if (a[2]) {

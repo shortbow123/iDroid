@@ -47,6 +47,7 @@ add_executable(ikernel
   kernel/torch.cpp
   kernel/hostlink.cpp
   kernel/threads.cpp
+  kernel/wifi.cpp
   kernel/kevent.cpp
 )
 target_include_directories(ikernel PRIVATE kernel)

@@ -35,6 +35,10 @@ namespace idroid {
 
 int create_host_thread(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*) { return 0; }
 
+namespace wifi {
+bool enabled() { return false; }  // no --wifi-socket: en0 is the Ethernet one
+}  // namespace wifi
+
 namespace vm {
 int map_anon(uint64_t*, uint64_t, uint64_t, uint32_t, int) { return 1; }
 int deallocate(uint64_t, uint64_t) { return 0; }
