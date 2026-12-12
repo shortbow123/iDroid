@@ -1,0 +1,382 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 18:27:19 +0000
+Subject: [PATCH] A second output no blend reads needs no dualSrcBlend
+
+On a device without dualSrcBlend, a fragment function that declares a second
+output ([[color(n), index(1)]]) was refused, whether or not its pipeline's
+blend read it. Core Animation's fixed_frag_lph_cph declares one, so on ARM's
+Mali-G615 backboardd aborted with "Metal failed to build render pipeline"
+when an app was closed or switched in iOS's app switcher, and iOS restarted
+(tiann/iDroid#472).
+
+Metal's blend reads the second output only through a Source1 factor. Where
+the pipeline's blend at that colour reads none (blending off, or factors of
+the first output alone), the new LoweringInputs::unread_second_outputs
+stores the output nowhere, as the translator already does for second outputs
+of rotated, extended-range and word colours: no output of dual-source index
+1 is declared and the stage needs no dualSrcBlend. A blend that reads the
+second output is still refused naming the feature. Devices with the feature
+never set the input, so their keys and modules stay as they were. Bump
+SEMANTICS_VERSION for the newly accepted pipelines.
+
+The new test compiles the dual-source fixture on the floor without the
+feature (blending off, and blends of the first output alone), and Core
+Animation's three-colour pass with a two-plane XR10 mask on a profile
+without dualSrcBlend or ordered attachment reads, checking that no Index
+decoration is emitted and that spirv-val accepts the modules; a Source1
+blend is still refused, and a device with the feature keeps its second
+output.
+
+Upstream-Status: Pending
+Signed-off-by: Claude <noreply@anthropic.com>
+---
+ crates/metal2vulkan-runtime/README.md         |   8 +-
+ crates/metal2vulkan/src/cache/mod.rs          |   2 +-
+ .../metal2vulkan/src/lower/stage_io/plan.rs   |   6 +
+ crates/metal2vulkan/src/pipeline/compile.rs   |  59 +++++++
+ .../metal2vulkan/src/pipeline/compile/key.rs  |   6 +
+ .../src/pipeline/compile/tests.rs             | 157 ++++++++++++++++++
+ .../metal2vulkan/src/pipeline/lower_inputs.rs |  11 ++
+ 7 files changed, 245 insertions(+), 4 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 3f9f705ce901536cd1fdcfff030dd870b6a11b54..cdba15eba7a92ebaf9ff66c2691307f5e0b036d1 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -7412,9 +7412,11 @@ refuses a pipeline of any other operation (Known gaps of render encoders).
+ ### Dual-source blending
+ 
+ A fragment function's second output for colour attachment 0 is the blend's second source where
+-the device reports the feature below. Elsewhere the translator refuses any pipeline whose
+-fragment function declares it, whether or not a blend reads it, and lowers in the fragment
+-function the extended-range blends that would take it.
++the device reports the feature below. Elsewhere a pipeline whose blend there reads no second
++output (blending off, or no `Source1*` factor) stores the function's second output nowhere, as
++Metal's blend reads none, and declares no output of dual-source index 1; the translator refuses a
++pipeline whose blend reads it, and lowers in the fragment function the extended-range blends that
++would take it.
+ 
+ | Dual-source feature | Structure | Used for |
+ |---|---|---|
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 57b70c4516d7605d60aa31dbd356f8df828a525d..1a23aa574e95a79211f89a3082241d62ff064ae8 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2433;
++pub const SEMANTICS_VERSION: u32 = 2434;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+index 48c4aa5fc5af50dc65d117b297201b7ea58bc69a..02b2e4c52ccc51b78e2ab7eaf8c9199a0eb310c6 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+@@ -2275,6 +2275,12 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+             if cx.stage == Stage::Fragment && cx.inputs.word_colors.contains_key(&color) {
+                 continue;
+             }
++            // On a device without `dualSrcBlend`, a second output the pipeline's blend reads not
++            // (`LoweringInputs::unread_second_outputs`) is stored nowhere, as Metal's blend there
++            // reads none: no output of dual-source index 1, which the device could not declare.
++            if cx.stage == Stage::Fragment && cx.inputs.unread_second_outputs.contains(&color) {
++                continue;
++            }
+         }
+         // On a device without `multiViewport` a draw has one viewport, so the index selects
+         // viewport 0 whatever it is: no `ViewportIndex` is stored, and the raw varying holds the
+diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
+index dc4dadb06cbfa98613966288239841559d8b0343..581bf39054170cc2b6abbb23ea801952b8abfd24 100644
+--- a/crates/metal2vulkan/src/pipeline/compile.rs
++++ b/crates/metal2vulkan/src/pipeline/compile.rs
+@@ -2468,6 +2468,64 @@ pub(crate) fn unattached_colors_written(
+         .collect()
+ }
+ 
++/// The colors whose second output (`[[color(n), index(1)]]`) the specialized fragment entry
++/// `spec` writes and a render pipeline whose color attachments are `colors` blends without
++/// reading, on a device `p` without `dualSrcBlend` (`LoweringInputs::unread_second_outputs`): an
++/// attachment with blending off, or whose four factors name no `Source1*` factor. None on a device
++/// with the feature, and none at a color the pipeline has no attachment for, which
++/// `unattached_colors_written` stores nowhere already.
++pub(crate) fn unread_second_outputs_written(
++    spec: &air::Entry,
++    colors: &[Option<ColorAttachmentDescriptor>],
++    p: &DeviceProfile,
++) -> BTreeSet<u32> {
++    if p.fields().fragment.dual_src_blend || !matches!(spec.ep.stage, AbiStage::Fragment { .. }) {
++        return BTreeSet::new();
++    }
++    spec.ep
++        .outputs
++        .iter()
++        .filter_map(|o| match o.role {
++            OutputRole::RenderTarget {
++                attachment: AbiInt::Const(a),
++                index: 1,
++                ..
++            } => Some(a),
++            _ => None,
++        })
++        .filter(|&a| {
++            colors
++                .get(a as usize)
++                .copied()
++                .flatten()
++                .is_some_and(|c| !blend_reads_second_output(&c))
++        })
++        .collect()
++}
++
++/// Whether Metal's blend of attachment `c` reads the fragment's second output: blending on and a
++/// `Source1*` factor among its four.
++pub(crate) fn blend_reads_second_output(c: &ColorAttachmentDescriptor) -> bool {
++    use crate::metal::BlendFactor as F;
++    c.blending_enabled
++        && [
++            c.source_rgb_blend_factor,
++            c.destination_rgb_blend_factor,
++            c.source_alpha_blend_factor,
++            c.destination_alpha_blend_factor,
++        ]
++        .into_iter()
++        .any(|f| {
++            matches!(
++                f,
++                F::Source1Color
++                    | F::OneMinusSource1Color
++                    | F::Source1Alpha
++                    | F::OneMinusSource1Alpha
++            )
++        })
++}
++
+ /// A fragment stage's lowering inputs under variant `v` on `p` that need no decoded entry: the
+ /// key's, whether pass `d` rasterizes more than one sample (`LoweringInputs::multisampled`), and
+ /// how its color attachments take float outputs (`LoweringInputs::color_writes`).
+@@ -2654,6 +2712,7 @@ fn lower_inputs(
+             (out.signed_color_attachments).extend(signed_colors_fetched(spec, d.color_attachments));
+             out.unattached_colors =
+                 unattached_colors_written(spec, d.color_attachments, d.alpha_to_coverage);
++            out.unread_second_outputs = unread_second_outputs_written(spec, d.color_attachments, p);
+             let read = raw_indices_read(spec);
+             out.viewport_index_varying = written.viewport && read.viewport;
+             out.render_target_array_index_varying = written.layer && read.layer;
+diff --git a/crates/metal2vulkan/src/pipeline/compile/key.rs b/crates/metal2vulkan/src/pipeline/compile/key.rs
+index 5ce8f2daff48f74d5f6f770264d2039ea8c25043..fe23db4c43876f2fd3a12cd1fc6284b60db3a2d9 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/key.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
+@@ -372,6 +372,12 @@ pub fn function_key(
+         h.bytes(b"unattached-colors")
+             .bytes(format!("{:?}", inputs.unattached_colors).as_bytes());
+     }
++    // Appended only when set, in its derived `Debug` form, as `unattached_colors` is: a device
++    // with `dualSrcBlend` never sets it, and its keys stay as they were.
++    if !inputs.unread_second_outputs.is_empty() {
++        h.bytes(b"unread-second-outputs")
++            .bytes(format!("{:?}", inputs.unread_second_outputs).as_bytes());
++    }
+     // Appended only when set; masks alike at every place of a quad as the one mask.
+     match inputs.sample_mask {
+         Some(m) if crate::pipeline::private_state::uniform(&m) => {
+diff --git a/crates/metal2vulkan/src/pipeline/compile/tests.rs b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+index 5343b6a18af451dd684f4f06bf260d4ce0eebadf..6523081569d7b53979c86b85583a30f591a48b1b 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/tests.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+@@ -668,6 +668,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
+                 .replace(", rotated_weights: false", "")
+                 .replace(", addressed_function_tables: false", "")
+                 .replace(", unattached_colors: {}", "")
++                .replace(", unread_second_outputs: {}", "")
+                 .replace(", sample_mask: None", "")
+                 .replace(", alpha_test: None", "")
+                 .replace(", depth_compare_clamp_mask: 0", "")
+@@ -2149,6 +2150,162 @@ fn a_render_pipeline_requires_the_blend_features_its_attachments_need() {
+     }
+ }
+ 
++/// On a device without `dualSrcBlend`, a fragment function that declares a second output
++/// (`[[color(0), index(1)]]`) is made where its pipeline's blend reads no second output, as
++/// Metal's: blending off, or factors of its first output alone. The second output is stored
++/// nowhere (`LoweringInputs::unread_second_outputs`), the stage declares no output of dual-source
++/// index 1, the pipeline requires no `dualSrcBlend` and its SPIR-V validates on the device. A
++/// blend that reads the second output is still refused naming the feature. On a device with the
++/// feature the function keeps its key and its second output.
++#[test]
++fn a_second_output_no_blend_reads_needs_no_dual_source_blending() {
++    use crate::device::requirements::VkFeature;
++    let Some(io) = fixture("stage_io") else {
++        return;
++    };
++    let io = Library::from_air(&io).expect("library");
++    let vertex = io.function("stage_io_vertex_position").expect("vertex");
++    let dual = io
++        .function("stage_io_fragment_dual_source")
++        .expect("fragment");
++    let descriptor = |blending: bool, factor: metal::BlendFactor| {
++        let mut d = RenderPipelineDescriptor::new(StageSource::Function(FunctionDescriptor::new(
++            vertex.clone(),
++        )));
++        d.fragment = Some(StageSource::Function(FunctionDescriptor::new(dual.clone())));
++        let mut rgba8 = ColorAttachmentDescriptor::new(metal::PixelFormat::RGBA8Unorm);
++        rgba8.blending_enabled = blending;
++        rgba8.source_rgb_blend_factor = factor;
++        rgba8.destination_rgb_blend_factor = metal::BlendFactor::OneMinusSourceAlpha;
++        d.color_attachments[0] = Some(rgba8);
++        d
++    };
++    let mut without = description("runtime-floor");
++    without.features.remove(&VkFeature::DualSrcBlend);
++    let without = Device::from_queries(without).expect("device");
++    assert!(!without.profile().fields().fragment.dual_src_blend);
++    // Whether a stage's module decorates a variable `Index` (dual-source index 1).
++    let second = |pipe: &crate::pipeline::RenderPipeline| {
++        pipe.stages.iter().any(|s| {
++            let words = &s.spirv[5..];
++            let mut at = 0;
++            let mut found = false;
++            while at < words.len() {
++                let count = (words[at] >> 16) as usize;
++                let opcode = words[at] & 0xffff;
++                // OpDecorate %target Index 1
++                if opcode == 71 && count >= 3 && words[at + 2] == 32 {
++                    found = true;
++                }
++                at += count.max(1);
++            }
++            found
++        })
++    };
++    for (blending, factor) in [
++        (false, metal::BlendFactor::One),
++        (false, metal::BlendFactor::Source1Alpha),
++        (true, metal::BlendFactor::SourceAlpha),
++        (true, metal::BlendFactor::One),
++    ] {
++        let what = format!("blending {blending} {factor:?}");
++        let d = descriptor(blending, factor);
++        let pipe = without
++            .compile_render_pipeline(&d, &Budget::standard())
++            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
++        assert!(
++            !pipe
++                .requirements
++                .features
++                .contains(&VkFeature::DualSrcBlend),
++            "{what}"
++        );
++        assert!(!second(&pipe), "{what}: a second output declared");
++        for s in &pipe.stages {
++            l3(&s.spirv, &pipe.requirements, &without);
++        }
++    }
++    // Core Animation's pass of three colors (`fixed_frag_lph_cph`'s, backboardd's): a two-plane
++    // extended-range color 0 masked by the source (`DestinationColor`, `Zero`, `Add`), which reads
++    // no second output, beside a half and a float color the function does not write.
++    let mut ca = descriptor(false, metal::BlendFactor::One);
++    let mut xr10 = ColorAttachmentDescriptor::new(metal::PixelFormat::RGB10A82PXR10);
++    xr10.blending_enabled = true;
++    xr10.source_rgb_blend_factor = metal::BlendFactor::DestinationColor;
++    xr10.destination_rgb_blend_factor = metal::BlendFactor::Zero;
++    ca.color_attachments[0] = Some(xr10);
++    ca.color_attachments[1] = Some(ColorAttachmentDescriptor::new(
++        metal::PixelFormat::RGBA16Float,
++    ));
++    ca.color_attachments[2] = Some(ColorAttachmentDescriptor::new(metal::PixelFormat::R32Float));
++    // The floor holds no such color; `lavapipe` does. Without `dualSrcBlend`, and without
++    // primitive-ordered attachment reads, which leaves the mask to fixed-function blending
++    // (`extended_blend::fixed_plane_multiply`): ARM's Mali-G615 reports neither.
++    {
++        let mut desc = description("lavapipe");
++        desc.features.remove(&VkFeature::DualSrcBlend);
++        desc.features
++            .remove(&VkFeature::RasterizationOrderColorAttachmentAccess);
++        let dev = Device::from_queries(desc).expect("device");
++        let what = "two-plane mask";
++        let pipe = dev
++            .compile_render_pipeline(&ca, &Budget::standard())
++            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
++        assert!(
++            !pipe
++                .requirements
++                .features
++                .contains(&VkFeature::DualSrcBlend),
++            "{what}"
++        );
++        assert!(!second(&pipe), "{what}: a second output declared");
++        for s in &pipe.stages {
++            l3(&s.spirv, &pipe.requirements, &dev);
++        }
++    }
++
++    // A blend that reads the second output is refused naming the feature.
++    let refused = without
++        .compile_render_pipeline(
++            &descriptor(true, metal::BlendFactor::Source1Alpha),
++            &Budget::standard(),
++        )
++        .map(|_| ())
++        .unwrap_err();
++    let Error::Unsupported(u) = &refused else {
++        panic!("{refused:?}");
++    };
++    assert_eq!(
++        u.feature,
++        crate::error::Feature::DualSourceBlending,
++        "{u:?}"
++    );
++    assert!(format!("{:?}", u.needs).contains("DualSrcBlend"), "{u:?}");
++
++    // With the feature, the second output is declared and the blend reads it.
++    let mut with = description("runtime-floor");
++    with.features.insert(VkFeature::DualSrcBlend);
++    with.limits.max_fragment_dual_src_attachments = 1;
++    let with = Device::from_queries(with).expect("device");
++    for (blending, factor, required) in [
++        (false, metal::BlendFactor::One, false),
++        (true, metal::BlendFactor::Source1Alpha, true),
++    ] {
++        let what = format!("with the feature: blending {blending} {factor:?}");
++        let pipe = with
++            .compile_render_pipeline(&descriptor(blending, factor), &Budget::standard())
++            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
++        assert!(second(&pipe), "{what}");
++        assert_eq!(
++            pipe.requirements
++                .features
++                .contains(&VkFeature::DualSrcBlend),
++            required,
++            "{what}"
++        );
++    }
++}
++
+ /// A `Function` vertex stage's key includes the vertex-fetch projection over the attributes it
+ /// reads, and only those: an unread descriptor attribute does not change it, a missing one is an
+ /// invalid descriptor.
+diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+index 90eb54139b1bb630fddd2c6523cfffe9af22e775..51eb8e3d75278ce6ffb76b544f00fb3f16d51306 100644
+--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+@@ -530,6 +530,17 @@ pub struct LoweringInputs {
+     /// (`NeedsInput(ColorWrites)`). Any other function compiles as without it.
+     #[cfg_attr(feature = "serde", serde(default))]
+     pub unattached_colors: BTreeSet<u32>,
++    /// On a device without `dualSrcBlend`, the colors whose second output
++    /// (`[[color(n), index(1)]]`) the fragment function writes and its render pipeline's blend
++    /// there reads not (blending off, or no `Source1*` factor), by color index: plain Metal's blend
++    /// reads no second output there, so the function keeps no output variable of dual-source index
++    /// 1 at each, its writes stored nowhere, and the stage needs no `dualSrcBlend`.
++    /// `Device::compile_render_pipeline` sets it for a `Function` fragment stage; a pipeline whose
++    /// blend reads the second output is refused naming `dualSrcBlend` at its blend state whatever
++    /// the function compiled under. Empty on a device with the feature, where the output is
++    /// declared as Metal declares it, and for any other function.
++    #[cfg_attr(feature = "serde", serde(default))]
++    pub unread_second_outputs: BTreeSet<u32>,
+     /// The render pipeline's private sample mask, its bits below the pipeline's sample count,
+     /// ANDed with its private sample coverage's, by the window pixel's place in its 2x2 quad
+     /// (index `(x & 1) | (y & 1) << 1`), which the fragment function applies itself: each return
