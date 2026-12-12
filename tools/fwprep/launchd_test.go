@@ -117,7 +117,7 @@ func TestDNSJob(t *testing.T) {
 // `fwprep job` restores previously pruned jobs and extensions without a firmware install.
 // v7 predates eager chronod, and v10 still disabled photoanalysisd.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", ""} {
 		repruneOldRoot(t, stamp)
 	}
 }
@@ -478,6 +478,78 @@ func TestLocationdIsThePhonesAlone(t *testing.T) {
 		}
 		if _, off := disabled["com.apple.locationd"]; off != watch {
 			t.Errorf("watch %t: locationd disabled %t", watch, off)
+		}
+	}
+}
+
+// Shortcuts' daemons stay in the cache, started on demand only, and an old root that has them
+// disabled gets them back (issues #733, #734: shortcuts would not run and the action library
+// had only the Scripting actions).
+func TestShortcutsDaemonsStartOnDemand(t *testing.T) {
+	labels := []string{"com.apple.siriactionsd", "com.apple.linkd"}
+	off := map[string]bool{}
+	for _, l := range launchdDisabledLabels {
+		off[l] = true
+	}
+	lds := map[string]any{}
+	for _, l := range labels {
+		if off[l] {
+			t.Errorf("%s is in launchdDisabledLabels", l)
+		}
+		lds["/System/Library/LaunchDaemons/"+l+".plist"] = map[string]any{
+			"Label":        l,
+			"MachServices": map[string]any{l + ".xpc": true},
+			"RunAtLoad":    true,
+			"KeepAlive":    true,
+			"LaunchEvents": map[string]any{},
+		}
+	}
+	pruneLaunchdDoc(map[string]any{"LaunchDaemons": lds})
+	for _, l := range labels {
+		job, ok := lds["/System/Library/LaunchDaemons/"+l+".plist"].(map[string]any)
+		if !ok {
+			t.Errorf("%s pruned from the cache", l)
+			continue
+		}
+		if job["MachServices"] == nil {
+			t.Errorf("%s lost its MachServices", l)
+		}
+		for _, k := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
+			if _, ok := job[k]; ok {
+				t.Errorf("%s kept %s", l, k)
+			}
+		}
+	}
+
+	db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
+	if err := os.MkdirAll(db, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	was := map[string]any{}
+	for _, l := range labels {
+		was[l] = true
+	}
+	old, err := plist.MarshalIndent(was, plist.XMLFormat, "\t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(db, "disabled.plist"), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := disableDaemons(db, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disabled map[string]any
+	if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range labels {
+		if _, off := disabled[l]; off {
+			t.Errorf("%s still disabled on a root that had it so", l)
 		}
 	}
 }
