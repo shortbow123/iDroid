@@ -200,13 +200,15 @@ public final class SettingsActivity extends Activity {
         }
         if (Device.current(this) == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
-            PhoneDisplay display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390),
-                    prefs.getInt(PhoneDisplay.SCALE, 3));
+            PhoneDisplay display = phoneDisplay(prefs, null, null, null);
             LinearLayout screen = group(getString(R.string.phone_display));
-            row(screen, getString(R.string.phone_zoom), getString(R.string.phone_points, display.points),
-                    v -> chooseDisplay(prefs, display, true));
+            row(screen, getString(R.string.phone_zoom), getString(display.nativePixels ? R.string.phone_native_points
+                    : R.string.phone_points, display.points), v -> chooseDisplay(prefs, DISPLAY_SIZE));
             row(screen, getString(R.string.phone_quality), display.scale + "× · " + display.mode(),
-                    v -> chooseDisplay(prefs, display, false));
+                    v -> chooseDisplay(prefs, DISPLAY_QUALITY));
+            // Native pixels are this phone's shape already; otherwise the shape is a choice of its own.
+            if (!display.nativePixels)
+                row(screen, getString(R.string.phone_shape), shapeLabel(display), v -> chooseDisplay(prefs, DISPLAY_SHAPE));
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
         }
@@ -315,18 +317,61 @@ public final class SettingsActivity extends Activity {
         if (!Wallpaper.canFollow()) paragraph(getString(R.string.wallpaper_no_follow));
     }
 
-    private void chooseDisplay(android.content.SharedPreferences prefs, PhoneDisplay current, boolean zoom) {
-        int[] choices = zoom ? PhoneDisplay.WIDTHS : new int[]{2, 3};
+    private static final int DISPLAY_SIZE = 0, DISPLAY_QUALITY = 1, DISPLAY_SHAPE = 2;
+
+    /** The phone display the settings make, with any of them (non-null) in place of the saved one. */
+    private PhoneDisplay phoneDisplay(android.content.SharedPreferences prefs, Integer width, Integer scale, Integer shape) {
+        int[] phone = Device.phoneScreen(this);
+        return new PhoneDisplay(width != null ? width : prefs.getInt(PhoneDisplay.WIDTH, 390),
+                scale != null ? scale : prefs.getInt(PhoneDisplay.SCALE, 3),
+                shape != null ? shape : prefs.getInt(PhoneDisplay.SHAPE, PhoneDisplay.SHAPE_IPHONE), phone[0], phone[1]);
+    }
+
+    private String shapeLabel(PhoneDisplay display) {
+        int[] phone = Device.phoneScreen(this);
+        return display.phoneShape ? getString(R.string.phone_shape_phone, phone[0], phone[1])
+                : getString(R.string.phone_shape_iphone);
+    }
+
+    private void chooseDisplay(android.content.SharedPreferences prefs, int what) {
+        PhoneDisplay current = phoneDisplay(prefs, null, null, null);
+        int[] choices;
+        String key;
+        if (what == DISPLAY_SIZE) {
+            boolean screen = Device.phoneScreen(this)[0] > 0;  // the native size needs this screen's
+            choices = new int[PhoneDisplay.WIDTHS.length + (screen ? 1 : 0)];
+            if (screen) choices[0] = PhoneDisplay.NATIVE;
+            System.arraycopy(PhoneDisplay.WIDTHS, 0, choices, screen ? 1 : 0, PhoneDisplay.WIDTHS.length);
+            key = PhoneDisplay.WIDTH;
+        } else if (what == DISPLAY_QUALITY) {
+            choices = new int[]{2, 3};
+            key = PhoneDisplay.SCALE;
+        } else {
+            choices = new int[]{PhoneDisplay.SHAPE_IPHONE, PhoneDisplay.SHAPE_PHONE};
+            key = PhoneDisplay.SHAPE;
+        }
         String[] labels = new String[choices.length];
         int checked = 0;
         for (int i = 0; i < choices.length; i++) {
             int n = choices[i];
-            if (n == (zoom ? current.points : current.scale)) checked = i;
-            PhoneDisplay mode = zoom ? new PhoneDisplay(n, current.scale) : new PhoneDisplay(current.points, n);
-            labels[i] = zoom ? getString(R.string.phone_points, n) : n + "× · " + mode.mode();
+            PhoneDisplay mode = phoneDisplay(prefs, what == DISPLAY_SIZE ? n : null,
+                    what == DISPLAY_QUALITY ? n : null, what == DISPLAY_SHAPE ? n : null);
+            if (what == DISPLAY_SIZE) {
+                if (n == PhoneDisplay.NATIVE ? current.nativePixels : !current.nativePixels && n == current.points) checked = i;
+                labels[i] = n == PhoneDisplay.NATIVE ? getString(R.string.phone_native_choice, mode.mode())
+                        : getString(R.string.phone_points, n);
+            } else if (what == DISPLAY_QUALITY) {
+                if (n == current.scale) checked = i;
+                labels[i] = n + "× · " + mode.mode();
+            } else {
+                if ((n == PhoneDisplay.SHAPE_PHONE) == current.phoneShape) checked = i;
+                labels[i] = shapeLabel(mode);
+            }
         }
-        ui.choose(getString(zoom ? R.string.phone_zoom : R.string.phone_quality), labels, checked, which -> {
-            prefs.edit().putInt(zoom ? PhoneDisplay.WIDTH : PhoneDisplay.SCALE, choices[which]).apply();
+        int title = what == DISPLAY_SIZE ? R.string.phone_zoom : what == DISPLAY_QUALITY ? R.string.phone_quality
+                : R.string.phone_shape;
+        ui.choose(getString(title), labels, checked, which -> {
+            prefs.edit().putInt(key, choices[which]).apply();
             hint = getString(R.string.phone_next_boot);
             render();
         });

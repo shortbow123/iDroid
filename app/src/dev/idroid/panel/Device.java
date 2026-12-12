@@ -135,6 +135,19 @@ enum Device {
         return new File(home, "root/sbin/launchd").exists();
     }
 
+    /**
+     * This Android screen in pixels (short side, long side) as Android draws it now, for the iPhone's
+     * native size and shape (PhoneDisplay); {0, 0} where it can't be read.
+     */
+    static int[] phoneScreen(Context c) {
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        android.hardware.display.DisplayManager dman = c.getSystemService(android.hardware.display.DisplayManager.class);
+        android.view.Display disp = dman != null ? dman.getDisplay(android.view.Display.DEFAULT_DISPLAY) : null;
+        if (disp == null) return new int[] {0, 0};
+        disp.getRealMetrics(dm);
+        return new int[] {Math.min(dm.widthPixels, dm.heightPixels), Math.max(dm.widthPixels, dm.heightPixels)};
+    }
+
     /** Landscape display geometry (w, h, ppi) for macOS matching this Android screen's aspect ratio. */
     static int[] macPanelGeometry(Context c) {
         android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
