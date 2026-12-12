@@ -48,6 +48,9 @@ Still open in v0.5 and on `main`:
   ships repeats `DNS request failed`. Login itself works because it goes through Network.framework.
   While the game is up its UI runs at about 10 fps (the completion wait, #671), and `audiomxd`
   asserts `waveform is not loaded` when the game asks for its audio.
+- **Videos from the Camera have no sound.** iOS has no microphone input yet, so a video's
+  sound track stays empty (#481; microphone input is #609). The Video mode records at 720p at
+  most: fwprep gives each lens one video format, 720p at 30 fps.
 - **Android's navigation gestures get in the way of iOS's** swipe up from the bottom and its
   swipes down from the top: #87. For the Home Screen, v0.5 takes a Back gesture from the right
   edge of the screen, or the Back button. A swipe an iOS app takes from the right edge itself
