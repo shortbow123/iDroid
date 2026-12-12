@@ -49,6 +49,7 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(voi
 }
 namespace battery {
 void report(const Report&) {}
+bool admit(Report*) { return true; }  // hostlink's battery reader asks; this test reads no battery
 }  // namespace battery
 }  // namespace idroid
 
