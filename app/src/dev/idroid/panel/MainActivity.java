@@ -119,23 +119,20 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel, this);
         panel.setLink(link);
         if (device.ios()) homeReady = new HomeReady(this, panel);
-        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
-        android.view.View content;
-        if (watch) content = withWatchCase(panel);
-        else if (mac) content = withMacControls(panel);
-        else if (device == Device.PAD) content = panel.withZoomButton();
-        else content = panel;
-        root.addView(content, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        if (watch) setContentView(withWatchCase(panel));
+        else if (mac) setContentView(withMacControls(panel));
+        else if (device == Device.PAD) setContentView(panel.withZoomButton());
+        else {
+            setContentView(panel);
+            if (hasPip(this)) panel.onLayout(this::updatePip);
+        }
+        // Off unless Settings turns it on: a small text box over the top of the screen.
         performance = new PerformanceOverlay(this, panel);
         android.widget.FrameLayout.LayoutParams overlayParams = new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
         overlayParams.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
-        root.addView(performance, overlayParams);
-        setContentView(root);
-        if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
+        addContentView(performance, overlayParams);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
