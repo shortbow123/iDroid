@@ -1841,6 +1841,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       threads::g_reg.thread_start = a[0];
       threads::g_reg.wqthread = a[1];
       threads::g_reg.pthread_size = a[2];
+      threads::g_reg.dispatch_queue_offset = a[5];
       if (a[3] && a[4] >= 56) {
         // struct _pthread_registration_data, as far as it is read and written here.
         uint8_t data[56];
