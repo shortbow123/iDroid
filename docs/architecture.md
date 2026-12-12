@@ -189,6 +189,10 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   effects or RichTap on devices without Android click and tick primitives. Sustained vibrations
   use Android's vibrator. iOS's haptic server starts once
   `AHSFirmwareReadyNotifier` is in the IOKit registry (`add_haptics` in `kernel/iokit.cpp`).
+  The speaker's sound reaches the phone a quarter of a second or more after its haptic, so a
+  haptic that no touch, key or crown turn asked for waits for it (`AudioAligned`,
+  `HapticTiming`): by `AudioLink`'s latency while the speaker plays, or up to 100 ms for the
+  speaker to start. Touch feedback plays at once.
 - **Battery (`BatteryLink.java`).** Sends Android's battery readings over an app-private Unix
   socket. The kernel checks the peer UID and waits up to two seconds for a valid initial report
   when the app configures the socket. A report needs the percent, the status, the plugs and

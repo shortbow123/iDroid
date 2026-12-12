@@ -23,6 +23,8 @@ import java.io.IOException;
  * the events in it (HapticDetector) and plays those (Haptics). The app listens while it is on
  * the screen; the guest's driver connects each time iOS starts the actuator (open_haptic in
  * kernel/bsd.cpp) and sends a record each IO cycle: 16-bit samples, 48 kHz, one channel.
+ * What the user did not touch for waits for the speaker's sound (AudioAligned), which comes
+ * later by way of the audio link.
  */
 final class HapticLink implements Closeable {
     private static final String TAG = "iDroidHaptic";
@@ -33,7 +35,7 @@ final class HapticLink implements Closeable {
     private final Context app;
     private final LocalSocket bound;
     private final LocalServerSocket listener;
-    private final Haptics haptics;
+    private final AudioAligned haptics;
     private volatile boolean closed;
     private LocalSocket current;  // guarded by this
 
@@ -49,7 +51,6 @@ final class HapticLink implements Closeable {
 
     private HapticLink(Context c) throws IOException {
         app = c.getApplicationContext();
-        haptics = Haptics.of(c);
         File path = new File(c.getFilesDir(), "haptic.sock");
         path.delete();  // only here: as this link closes, the next one's may be there
         bound = new LocalSocket(LocalSocket.SOCKET_SEQPACKET);
@@ -60,6 +61,7 @@ final class HapticLink implements Closeable {
             bound.close();
             throw e;
         }
+        haptics = new AudioAligned(Haptics.of(c));
         Thread t = new Thread(this::serve, "haptic-link");
         t.setPriority(Thread.MAX_PRIORITY);
         t.start();
@@ -72,6 +74,7 @@ final class HapticLink implements Closeable {
             shutdown(bound.getFileDescriptor());  // ends accept()
             if (current != null) shutdown(current.getFileDescriptor());
         }
+        haptics.close();
     }
 
     private static void shutdown(FileDescriptor fd) {
