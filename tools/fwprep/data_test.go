@@ -262,3 +262,111 @@ func TestPruneLaunchdCache(t *testing.T) {
 		t.Fatalf("re-prune from .orig: %v", err)
 	}
 }
+
+func writeBundle(t *testing.T, dir, ident string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(filepath.Join(dir, "Info.plist"), map[string]any{"CFBundleIdentifier": ident}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetAsideDeletedApps(t *testing.T) {
+	root := t.TempDir()
+	apps := filepath.Join(root, "Applications")
+	aside := filepath.Join(root, deletedAppsDir)
+	writeBundle(t, filepath.Join(apps, "AppleVisionProApp.app"), "com.apple.visionproapp")
+	writeBundle(t, filepath.Join(apps, "Home.app"), "com.apple.Home")
+	writeBundle(t, filepath.Join(apps, "Calculator.app"), "com.apple.calculator")
+	writeBundle(t, filepath.Join(apps, "Preferences.app"), "com.apple.Preferences")
+
+	// No list yet: nothing moves.
+	if err := setAsideDeletedApps(root); err != nil {
+		t.Fatalf("no list: %v", err)
+	}
+	if _, err := os.Stat(aside); !os.IsNotExist(err) {
+		t.Fatalf("set-aside directory made without a list: %v", err)
+	}
+
+	list := filepath.Join(root, deletedAppsList)
+	if err := os.MkdirAll(filepath.Dir(list), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := "AppleVisionProApp.app\tcom.apple.visionproapp\n" +
+		"Home.app\tcom.apple.Home\n" +
+		"Calculator.app\tcom.apple.other\n" + // bundle id does not match: kept
+		"../Preferences.app\tcom.apple.Preferences\n" + // not a plain name: ignored
+		"Missing.app\tcom.apple.missing\n" + // not there: ignored
+		"garbage\n"
+	if err := os.WriteFile(list, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // and again: nothing more to do
+		if err := setAsideDeletedApps(root); err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+	}
+	for _, name := range []string{"AppleVisionProApp.app", "Home.app"} {
+		if _, err := os.Stat(filepath.Join(apps, name)); !os.IsNotExist(err) {
+			t.Errorf("%s still in /Applications: %v", name, err)
+		}
+		if bundleIdentifier(filepath.Join(aside, name)) == "" {
+			t.Errorf("%s not set aside", name)
+		}
+	}
+	for _, name := range []string{"Calculator.app", "Preferences.app"} {
+		if _, err := os.Stat(filepath.Join(apps, name)); err != nil {
+			t.Errorf("%s left /Applications: %v", name, err)
+		}
+	}
+
+	// The firmware's /Applications has the app again (a firmware install): set aside again.
+	writeBundle(t, filepath.Join(apps, "Home.app"), "com.apple.Home")
+	if err := setAsideDeletedApps(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(apps, "Home.app")); !os.IsNotExist(err) {
+		t.Errorf("Home.app back in /Applications after a reinstall: %v", err)
+	}
+
+	// An app the list no longer names comes back.
+	if err := os.WriteFile(list, []byte("Home.app\tcom.apple.Home\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := setAsideDeletedApps(root); err != nil {
+		t.Fatal(err)
+	}
+	if bundleIdentifier(filepath.Join(apps, "AppleVisionProApp.app")) != "com.apple.visionproapp" {
+		t.Error("AppleVisionProApp.app did not come back")
+	}
+	if _, err := os.Stat(filepath.Join(aside, "AppleVisionProApp.app")); !os.IsNotExist(err) {
+		t.Errorf("AppleVisionProApp.app still set aside: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(apps, "Home.app")); !os.IsNotExist(err) {
+		t.Errorf("Home.app came back though listed: %v", err)
+	}
+
+	// No list at all: everything set aside comes back.
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+	if err := setAsideDeletedApps(root); err != nil {
+		t.Fatal(err)
+	}
+	if bundleIdentifier(filepath.Join(apps, "Home.app")) != "com.apple.Home" {
+		t.Error("Home.app did not come back without a list")
+	}
+}
+
+func TestStageSystemAppsSkipsDeleted(t *testing.T) {
+	root := t.TempDir()
+	writeBundle(t, filepath.Join(root, deletedAppsDir, "Home.app"), "com.apple.Home")
+	if err := stageSystemApps(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "Applications/Home.app")); !os.IsNotExist(err) {
+		t.Errorf("stageSystemApps moved a set-aside app into /Applications: %v", err)
+	}
+}

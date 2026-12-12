@@ -471,10 +471,13 @@ static void watchControls(void) {
   });
 }
 
+#import "deleted_apps.h"
+
 int main(void) {
   @autoreleasepool {
     watchControls();
     watchHome();  // first: SpringBoard may finish while the inbox is scanned
+    watchDeletedApps(kTransactions, kHomeReady);
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
     [NSFileManager.defaultManager createDirectoryAtPath:kInbox withIntermediateDirectories:YES attributes:nil error:nil];
     NSString* wake = [kInbox stringByAppendingPathComponent:@".wake"];

@@ -185,6 +185,89 @@ func stageSystemApps(root string) error {
 	return nil
 }
 
+// deletedAppsList is where the app installer (guest/installer/deleted_apps.h) writes the
+// removable system apps the user deleted in iOS, one line each: the bundle's directory name
+// in /Applications, a tab, its bundle identifier. deletedAppsDir is where they are set aside.
+const (
+	deletedAppsList = "private/var/idroid/deleted-system-apps"
+	deletedAppsDir  = "private/var/staged_system_apps/.deleted"
+)
+
+// setAsideDeletedApps keeps a deleted removable system app deleted. On an iPhone those apps
+// live in bundle containers on the Data volume (SystemAppMigrator puts them there), and
+// installd deletes the bundle when the user deletes the app. Here stageSystemApps puts them
+// in /Applications, which iOS sees on the read-only system volume: nothing in iOS can take
+// the bundle away, and LaunchServices registers it again at the next boot. So, before each
+// boot (`fwprep job`), each app in the list leaves /Applications for deletedAppsDir, if its
+// Info.plist still names the bundle identifier the list has. An app set aside that the list
+// no longer names goes back into /Applications: removing the list brings them all back.
+func setAsideDeletedApps(root string) error {
+	listed := map[string]string{}
+	b, err := os.ReadFile(filepath.Join(root, deletedAppsList))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		name, ident, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if !ok || ident == "" || !deletableAppName(name) {
+			continue
+		}
+		listed[name] = ident
+	}
+	apps := filepath.Join(root, "Applications")
+	aside := filepath.Join(root, deletedAppsDir)
+	for name, ident := range listed {
+		src := filepath.Join(apps, name)
+		if info, err := os.Lstat(src); err != nil || !info.IsDir() || bundleIdentifier(src) != ident {
+			continue
+		}
+		if err := moveReplace(src, filepath.Join(aside, name)); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(aside)
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if _, ok := listed[name]; ok || !e.IsDir() || !deletableAppName(name) {
+			continue
+		}
+		dst := filepath.Join(apps, name)
+		if _, err := os.Lstat(dst); err == nil {
+			continue
+		}
+		if err := os.Rename(filepath.Join(aside, name), dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deletableAppName is a bundle directory's own name: NAME.app, no path in it.
+func deletableAppName(name string) bool {
+	return strings.HasSuffix(name, ".app") && len(name) > len(".app") && !strings.HasPrefix(name, ".") &&
+		!strings.ContainsAny(name, "/\\\x00")
+}
+
+// bundleIdentifier is CFBundleIdentifier from the Info.plist of the bundle at dir, or "".
+func bundleIdentifier(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, "Info.plist"))
+	if err != nil {
+		return ""
+	}
+	var info struct {
+		CFBundleIdentifier string `plist:"CFBundleIdentifier"`
+	}
+	if _, err := plist.Unmarshal(b, &info); err != nil {
+		return ""
+	}
+	return info.CFBundleIdentifier
+}
+
 // markMigrated records the current firmware build as already migrated when no migration
 // record exists yet. On a fresh install there is no prior user data to migrate; skipping
 // DataMigrator avoids both SystemAppMigrator (the apps are already in /Applications) and
