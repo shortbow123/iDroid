@@ -30,6 +30,7 @@
 #include "kevent.h"
 #include "loader.h"
 #include "log.h"
+#include "memlevel.h"
 #include "path.h"
 #include "shm.h"
 #include "signals.h"
@@ -423,9 +424,9 @@ void end_system() {
 // itself when memory runs out, lowest priority first; ikernel has no memorystatus daemon,
 // and until now the first thing to die under Android pressure was the panel app whole
 // (LMK-killed, every guest process in it). So pid 1, from poll_children, watches the host's
-// MemAvailable and under pressure kills restartable guest processes: on-demand extensions
-// (widget and poster .appex processes, which launchd starts again when asked) below 12%,
-// and non-core system daemons below 6%. Core daemons (including iDroid's own installer and
+// MemAvailable (and free zram swap, memlevel.h) and under pressure kills restartable guest
+// processes: on-demand extensions (widget and poster .appex processes, which launchd starts
+// again when asked) below 12%, and non-core system daemons below 6%. Core daemons (including iDroid's own installer and
 // DNS daemons), active camera capture, and foreground apps are never shed.
 int32_t memorystatus_level() { return g ? g->mem_level.load() : 80; }
 
@@ -475,22 +476,21 @@ void shed_under_pressure() {
   if (now - last < 1000000000LL) return;
   if (!last_ns.compare_exchange_strong(last, now)) return;
 
-  long total_kb = 0, avail_kb = 0;
+  // MemTotal, MemAvailable, SwapTotal and SwapFree all lie within meminfo's first 4 KB.
+  char text[4096];
+  size_t len = 0;
   if (FILE* f = fopen("/proc/meminfo", "r")) {
-    char line[128];
-    while (fgets(line, sizeof line, f)) {
-      if (sscanf(line, "MemTotal: %ld", &total_kb) == 1) continue;
-      if (sscanf(line, "MemAvailable: %ld", &avail_kb) == 1) break;
-    }
+    len = fread(text, 1, sizeof text - 1, f);
     fclose(f);
   }
-  if (total_kb <= 0) return;
-  long pct = avail_kb * 100 / total_kb;
-  if (pct < 0) pct = 0;
-  if (pct > 100) pct = 100;
-  g->mem_level = static_cast<int32_t>(pct);
-  if (pct >= 12) return;
-  const bool severe = pct < 6;
+  text[len] = 0;
+  memlevel::Sample mem;
+  if (!memlevel::parse(text, mem)) return;
+  g->mem_level = memlevel::level(mem);
+  // Short of memory, or of zram swap while memory is getting short (memlevel.h).
+  const memlevel::Pressure pressure = memlevel::pressure(mem);
+  if (pressure == memlevel::Pressure::none) return;
+  const bool severe = pressure == memlevel::Pressure::severe;
 
   struct Victim {
     int32_t pid;
@@ -559,8 +559,10 @@ void shed_under_pressure() {
         shed[free_slot].hash = vh;
         shed[free_slot].at_ns = now;
       }
-      logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)",
-           victims[i].pid, victims[i].path, victims[i].host, g->mem_level.load(), avail_kb, total_kb);
+      logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB, "
+           "swap free %ld of %ld kB)",
+           victims[i].pid, victims[i].path, victims[i].host, g->mem_level.load(), mem.avail_kb, mem.total_kb,
+           mem.swap_free_kb, mem.swap_total_kb);
     }
   }
 }
