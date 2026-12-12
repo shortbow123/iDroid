@@ -134,6 +134,12 @@ What the boot switches off, and why, is in `scripts/boot-gpu.sh`: Core Animation
 precompiled pipelines, compressed images and compute blurs (it blurs with render passes),
 the GPU for `cameracaptured`, SwiftUI's RenderBox on the GPU.
 
+The app gives `cameracaptured` the GPU where the camera provider is installed (`Gpu.java`
+says why). It starts at boot, Camera opened or not, and makes thousands of compute pipelines
+as it starts: `gpu-host` takes its pipeline creates one at a time (`Client::one_create`), so
+its translations hold one compile thread and one core at the most while the Home Screen
+draws. A create that has waited 2 seconds for the one before it goes ahead beside it.
+
 ## Tests
 
 ```sh

@@ -358,7 +358,9 @@ final class Gpu {
         // device is what preview draws through, and excluding it crash-loops the daemon
         // ('Output can't be nil'). The retry cost of its refused pipelines (hundreds of
         // creations a second, each a full translation in the host) is handled host-side,
-        // where gpu-host caches refused pipeline creates instead of re-translating them.
+        // where gpu-host caches refused pipeline creates instead of re-translating them,
+        // and takes its creates one at a time, so its boot-time burst holds one compile
+        // thread at the most while the Home Screen draws (gpu-host's Client::one_create).
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
         if (!cameraProvider.isFile())
             Collections.addAll(o, "--gpu-not", "cameracaptured");
