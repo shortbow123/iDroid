@@ -162,3 +162,45 @@ func TestCameraUltraWide(t *testing.T) {
 		}
 	}
 }
+
+// D27 on an S24 Ultra: the ultra wide device has no session presets of its own. It takes the
+// back camera's names.
+func TestCameraUltraWideWithoutPresets(t *testing.T) {
+	device := func(name string, presets bool) map[string]any {
+		multi := map[string]any{}
+		if presets {
+			multi["AVCaptureSessionPresets"] = map[string]any{"Common": map[string]any{}, "Photo": map[string]any{}, "High": map[string]any{}}
+		}
+		return map[string]any{"uniqueName": name, "MultiStream": multi}
+	}
+	lens := cameraLens{Width: 4080, Height: 3060}
+	three := map[string]cameraLens{"Back Camera": lens, "Front Camera": lens, ultraWideCamera: lens}
+	build := func(devices ...any) []map[string]any {
+		b, err := plist.Marshal(map[string]any{"AVCaptureDevices": devices}, plist.BinaryFormat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := configureCameraProfile(b, three)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ AVCaptureDevices []map[string]any }
+		if _, err := plist.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.AVCaptureDevices
+	}
+	got := build(device("Back Camera", true), device("Back Ultra Wide Camera", false), device("Front Camera", true))
+	if len(got) != 3 {
+		t.Fatalf("%d devices, want 3", len(got))
+	}
+	for _, d := range got {
+		if d["uniqueName"] != "Back Ultra Wide Camera" {
+			continue
+		}
+		presets := d["MultiStream"].(map[string]any)["AVCaptureSessionPresets"].(map[string]any)
+		if _, ok := presets["Photo"]; !ok || len(presets) != 3 {
+			t.Fatalf("ultra wide presets = %v", presets)
+		}
+	}
+}

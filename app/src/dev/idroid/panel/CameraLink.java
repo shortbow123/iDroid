@@ -306,12 +306,53 @@ final class CameraLink implements Closeable {
             lenses.put(name, lens);
             Float zoom = facing == CameraCharacteristics.LENS_FACING_BACK && !noUltraWide ? widestZoom(info) : null;
             if (zoom != null && !lenses.has(ULTRA_WIDE)) {
-                JSONObject wide = new JSONObject(lens.toString());
+                // The logical camera's stream at its widest zoom: its size, and a focal length
+                // scaled by the ratio. Aperture, pixel size and focus are the ultra wide sensor's
+                // own where Camera2 names it (the widest of the physical cameras), else left out
+                // rather than taken from the wide lens.
+                JSONObject wide = new JSONObject();
+                wide.put("width", still.getWidth()).put("height", still.getHeight());
                 if (focal != null && focal.length > 0) wide.put("FocalLength", focal[0] * zoom);
+                CameraCharacteristics ultra = widestPhysical(manager, info);
+                if (ultra != null) {
+                    float[] uApertures = ultra.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
+                    SizeF uPhysical = ultra.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+                    Size uPixels = ultra.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+                    Float uFocus = ultra.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+                    if (uPhysical != null && uPixels != null && uPixels.getWidth() > 0)
+                        wide.put("PixelSize", 1000.0 * uPhysical.getWidth() / uPixels.getWidth());
+                    if (uApertures != null && uApertures.length > 0) wide.put("LensFNumber", uApertures[0]);
+                    if (uFocus != null) wide.put("hasAutoFocus", uFocus > 0);
+                }
                 lenses.put(ULTRA_WIDE, wide);
             }
         }
         return lenses;
+    }
+
+    /**
+     * The physical camera behind a logical one with the shortest focal length, shorter than the
+     * logical camera's own: its ultra wide sensor. Null where Camera2 names none (API < 28, a
+     * camera that is not logical, or no physical camera wider than the logical one).
+     */
+    private static CameraCharacteristics widestPhysical(CameraManager manager, CameraCharacteristics logical) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null;
+        float[] own = logical.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        float best = own != null && own.length > 0 ? own[0] : Float.MAX_VALUE;
+        CameraCharacteristics widest = null;
+        for (String id : logical.getPhysicalCameraIds()) {
+            try {
+                CameraCharacteristics c = manager.getCameraCharacteristics(id);
+                float[] f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+                if (f != null && f.length > 0 && f[0] < best) {
+                    best = f[0];
+                    widest = c;
+                }
+            } catch (CameraAccessException | IllegalArgumentException e) {
+                // not readable: not this one
+            }
+        }
+        return widest;
     }
 
     private static Integer scalerRotation(CameraCharacteristics info, int degrees) {
