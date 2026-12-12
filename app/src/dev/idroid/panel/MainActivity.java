@@ -121,7 +121,7 @@ public final class MainActivity extends Activity {
         else if (mac) setContentView(withMacControls(panel));
         else if (device == Device.PAD) setContentView(panel.withZoomButton());
         else {
-            setContentView(Build.VERSION.SDK_INT >= 30 ? aboveNavigationBar(panel) : panel);
+            setContentView(Build.VERSION.SDK_INT >= 30 ? insideKeptBars(panel) : panel);
             if (hasPip(this)) panel.onLayout(this::updatePip);
         }
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
@@ -283,28 +283,45 @@ public final class MainActivity extends Activity {
         getWindow().setAttributes(attrs);
     }
 
-    static final String NAV_BAR = "navigation-bar";
+    static final String NAV_BAR = "navigation-bar", STATUS_BAR = "status-bar";
 
     /**
-     * Whether Android's navigation bar stays shown (a phone's setting, off by default): with
-     * every bar hidden, a swipe up from the bottom edge meant for iOS's home indicator can
-     * reveal Android's bar instead (three-button navigation, or gestures on some devices).
+     * Whether one of Android's system bars stays shown (a phone's settings, both off by
+     * default). With every bar hidden behind BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE, a swipe in
+     * from the bottom or top edge meant for iOS (Home, the App Switcher, Notification Center,
+     * Control Center) reveals Android's bar for a moment, and the next swipe in from that edge
+     * is Android's (Home, the notification shade): Android lets no app keep those two edges
+     * (they are not among the gestures setSystemGestureExclusionRects may take). A bar kept
+     * shown has its own strip of the screen, outside the panel: a swipe that begins on it is
+     * Android's, and one that begins on the panel's edge beside it reaches iOS from the edge
+     * (PanelView.atRim) every time, not only the first.
      */
-    private boolean keepsNavigationBar() {
+    private boolean keepsBar(String which) {
         return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
-                && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(NAV_BAR, false);
+                && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(which, false);
     }
 
-    /** The panel in a container padded by the navigation bar while it is kept shown. */
+    private boolean keepsNavigationBar() { return keepsBar(NAV_BAR); }
+
+    private boolean keepsStatusBar() { return keepsBar(STATUS_BAR); }
+
+    /** The system bars kept shown, of WindowInsets.Type.systemBars(). */
     @android.annotation.TargetApi(30)
-    private View aboveNavigationBar(PanelView panel) {
+    private int keptBars() {
+        return (keepsNavigationBar() ? WindowInsets.Type.navigationBars() : 0)
+                | (keepsStatusBar() ? WindowInsets.Type.statusBars() : 0);
+    }
+
+    /** The panel in a container padded by the bars kept shown, so none of it lies under them. */
+    @android.annotation.TargetApi(30)
+    private View insideKeptBars(PanelView panel) {
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xff000000);
         root.addView(panel);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets nav = keepsNavigationBar()
-                    ? insets.getInsets(WindowInsets.Type.navigationBars()) : android.graphics.Insets.NONE;
-            v.setPadding(nav.left, 0, nav.right, nav.bottom);
+            int kept = keptBars();
+            android.graphics.Insets pad = kept != 0 ? insets.getInsets(kept) : android.graphics.Insets.NONE;
+            v.setPadding(pad.left, pad.top, pad.right, pad.bottom);
             return insets;
         });
         return root;
@@ -313,7 +330,16 @@ public final class MainActivity extends Activity {
     /** The system bars that immersive mode hides. */
     @android.annotation.TargetApi(30)
     private int hiddenBars() {
-        return keepsNavigationBar() ? WindowInsets.Type.statusBars() : WindowInsets.Type.systemBars();
+        return WindowInsets.Type.systemBars() & ~keptBars();
+    }
+
+    /** Whether a bar that immersive mode hides shows (a peek, or one left shown). */
+    @android.annotation.TargetApi(30)
+    private boolean showsHiddenBar(WindowInsets insets) {
+        int hidden = hiddenBars();
+        return ((hidden & WindowInsets.Type.statusBars()) != 0 && insets.isVisible(WindowInsets.Type.statusBars()))
+                || ((hidden & WindowInsets.Type.navigationBars()) != 0
+                        && insets.isVisible(WindowInsets.Type.navigationBars()));
     }
 
     /** Re-hides system bars if they stay visible unexpectedly, without fighting transient peeks or IME. */
@@ -322,8 +348,7 @@ public final class MainActivity extends Activity {
         View decor = getWindow().getDecorView();
         decor.setOnApplyWindowInsetsListener((v, insets) -> {
             if (hasWindowFocus() && !isInMultiWindowMode()
-                    && (insets.isVisible(WindowInsets.Type.statusBars())
-                        || (!keepsNavigationBar() && insets.isVisible(WindowInsets.Type.navigationBars())))
+                    && showsHiddenBar(insets)
                     && !insets.isVisible(WindowInsets.Type.ime())) {
                 v.removeCallbacks(reapplyImmersive);
                 v.postDelayed(reapplyImmersive, IMMERSIVE_REHIDE_DELAY_MS);
@@ -340,8 +365,7 @@ public final class MainActivity extends Activity {
         WindowInsets insets = decor != null ? decor.getRootWindowInsets() : null;
         if (insets == null) return true;
         if (insets.isVisible(WindowInsets.Type.ime())) return false;
-        return insets.isVisible(WindowInsets.Type.statusBars())
-                || (!keepsNavigationBar() && insets.isVisible(WindowInsets.Type.navigationBars()));
+        return showsHiddenBar(insets);
     }
 
     /** Sticky immersive fullscreen: edge swipes reveal transient bars instead of exiting immediately. */
@@ -358,17 +382,17 @@ public final class MainActivity extends Activity {
         WindowInsetsController c = getWindow().getInsetsController();
         if (c == null) return;
         c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        int hide = hiddenBars();
-        c.hide(hide);
-        if (hide != WindowInsets.Type.systemBars()) c.show(WindowInsets.Type.navigationBars());
-        if (hide != shownBarsApplied) {  // the setting changed: the panel's padding follows it
-            shownBarsApplied = hide;
+        int hide = hiddenBars(), kept = keptBars();
+        if (hide != 0) c.hide(hide);
+        if (kept != 0) c.show(kept);
+        if (kept != keptBarsApplied) {  // a setting changed: the panel's padding follows it
+            keptBarsApplied = kept;
             View decor = getWindow().peekDecorView();
             if (decor != null) decor.requestApplyInsets();
         }
     }
 
-    private int shownBarsApplied;
+    private int keptBarsApplied = -1;  // -1: none applied yet
 
     @SuppressWarnings("deprecation")
     private void applyImmersiveLegacy() {

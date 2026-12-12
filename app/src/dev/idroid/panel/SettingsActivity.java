@@ -189,14 +189,10 @@ public final class SettingsActivity extends Activity {
                     });
         }
         if (current == Device.PHONE && android.os.Build.VERSION.SDK_INT >= 30) {
-            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            boolean on = prefs.getBoolean(MainActivity.NAV_BAR, false);
-            ui.switchRow(g, getString(R.string.settings_nav_bar),
-                    getString(on ? R.string.settings_nav_bar_on : R.string.settings_nav_bar_off), on,
-                    (button, checked) -> {
-                        prefs.edit().putBoolean(MainActivity.NAV_BAR, checked).apply();
-                        button.post(this::render);
-                    });
+            barRow(g, MainActivity.NAV_BAR, R.string.settings_nav_bar,
+                    R.string.settings_nav_bar_on, R.string.settings_nav_bar_off);
+            barRow(g, MainActivity.STATUS_BAR, R.string.settings_status_bar,
+                    R.string.settings_status_bar_on, R.string.settings_status_bar_off);
         }
         if (current == Device.WATCH) {
             // On a wrist by default: a watch on its charger shows Nightstand mode when left alone.
@@ -280,6 +276,20 @@ public final class SettingsActivity extends Activity {
             modes[which].save(this);
             render();
         });
+    }
+
+    /**
+     * A switch that keeps one of Android's system bars shown (MainActivity.keepsBar): a phone's,
+     * off by default. MainActivity follows it when it next has the focus.
+     */
+    private void barRow(LinearLayout g, String key, int label, int on, int off) {
+        android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+        boolean kept = prefs.getBoolean(key, false);
+        ui.switchRow(g, getString(label), getString(kept ? on : off), kept,
+                (button, checked) -> {
+                    prefs.edit().putBoolean(key, checked).apply();
+                    button.post(this::render);  // (not inside the switch's own callback)
+                });
     }
 
     /**

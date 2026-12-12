@@ -51,7 +51,11 @@ Still open in v0.5 and on `main`:
 - **Android's navigation gestures get in the way of iOS's** swipe up from the bottom and its
   swipes down from the top: #87. For the Home Screen, v0.5 takes a Back gesture from the right
   edge of the screen, or the Back button. A swipe an iOS app takes from the right edge itself
-  (Safari's forward) does not reach it for that.
+  (Safari's forward) does not reach it for that. With the bars hidden, the first swipe in from the bottom or the top
+  reaches iOS and brings Android's bar back for a moment, and the next one is Android's; Android
+  lets no app keep those two edges. Settings has a switch for each bar (Android navigation bar,
+  Android status bar) that keeps it shown, beside the iOS screen: a swipe from the iOS screen's
+  edge is then iOS's every time, and one from the bar Android's.
 
 ## How long it takes
 
