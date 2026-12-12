@@ -4,7 +4,9 @@ package dev.idroid.panel;
 
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.os.SystemClock;
 
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -20,6 +22,23 @@ import java.nio.ByteOrder;
  */
 final class AudioLink {
     private static final int FORMAT = 0x55414449;  // 'IDAU'
+    /** Without samples for this long, the speaker plays nothing: a cycle comes every 10 ms or so. */
+    private static final long SILENT_MS = 100;
+
+    // For the haptics that go with the sound (HapticTiming): when the last samples came, of
+    // SystemClock.uptimeMillis, and how long the last of them takes to be heard, in ms.
+    private static volatile long heardAt = Long.MIN_VALUE / 2;
+    private static volatile long latency;
+
+    /** Whether the phone's speaker plays at `now` (SystemClock.uptimeMillis). */
+    static boolean sounding(long now) {
+        return now - heardAt < SILENT_MS;
+    }
+
+    /** How long a sample the phone's speaker plays now takes to be heard here, in ms. */
+    static long latencyMs() {
+        return latency;
+    }
 
     private volatile boolean running = true;
     private boolean started;
@@ -87,8 +106,10 @@ final class AudioLink {
                 float level = 0;                        // frames it has, averaged over half a second
                 int written = 0;                        // frames given to it (wraps, as its position does)
                 int playing = rate;                     // the rate it plays at
+                AudioTimestamp stamp = new AudioTimestamp();
                 while (running) {
                     in.readFully(samples);
+                    heardAt = SystemClock.uptimeMillis();
                     int ahead = written - track.getPlaybackHeadPosition();
                     if (ahead <= 0) {
                         // Sound starts, or the track ran dry: samples arrive a cycle of the
@@ -116,9 +137,11 @@ final class AudioLink {
                     int w = track.write(samples, 0, samples.length);
                     if (w < 0) throw new IOException("AudioTrack: " + w);
                     written += w / frame;
+                    latency = latency(track, stamp, written, playing);
                 }
             } catch (IOException | RuntimeException e) {
                 // Not running yet, gone, or no way to play this: try again.
+                heardAt = Long.MIN_VALUE / 2;
             } finally {
                 synchronized (this) {
                     socket = null;
@@ -131,5 +154,19 @@ final class AudioLink {
                 return;
             }
         }
+    }
+
+    /**
+     * How long the last of `written` frames takes to be heard, in ms: from the track's
+     * timestamp, the frame at the speaker and when, where it has one (it counts the mixer's
+     * and the hardware's buffers); where not, what the track holds alone.
+     */
+    private static long latency(AudioTrack track, AudioTimestamp stamp, int written, int rate) {
+        if (track.getTimestamp(stamp)) {
+            long ahead = written - (int) stamp.framePosition;  // both wrap at 32 bits alike
+            long ns = ahead * 1_000_000_000L / rate - (System.nanoTime() - stamp.nanoTime);
+            if (ahead >= 0 && ns >= 0) return ns / 1_000_000;
+        }
+        return Math.max(0, written - track.getPlaybackHeadPosition()) * 1000L / rate;
     }
 }

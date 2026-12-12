@@ -99,6 +99,7 @@ final class PanelLink {
      * 0: now, as the server gets it.
      */
     synchronized void touch(long nanos, int finger, int phase, float x, float y) {
+        HapticTiming.touched(android.os.SystemClock.uptimeMillis(), finger, phase == DOWN || phase == MOVE);
         if (nanos != touchTime) {
             touchTime = nanos;
             send(packet(TIME).putLong(nanos).putLong(0));
@@ -137,6 +138,7 @@ final class PanelLink {
 
     /** Sends a HID key press/release on any usage page (0x07 keyboard, 0x0C consumer). */
     void hidKey(int page, int usage, boolean down) {
+        HapticTiming.pressed(android.os.SystemClock.uptimeMillis());
         send(packet(KEY).putInt(page).putInt(usage).putInt(down ? 1 : 0).putInt(0));
     }
 
@@ -152,6 +154,7 @@ final class PanelLink {
 
     /** A wheel's turn (a watch's Digital Crown), in a scroll event's units: positive scrolls down. */
     void wheel(float turn) {
+        HapticTiming.pressed(android.os.SystemClock.uptimeMillis());
         send(packet(WHEEL).putFloat(turn).putInt(0).putInt(0).putInt(0));
     }
 
