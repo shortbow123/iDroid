@@ -27,12 +27,7 @@ public final class MainActivity extends Activity {
     private AudioLink sound;
     private CameraLink camera;
     private HapticLink haptics;         // iOS's haptics, for this device's motor
-    private VolumeLink volume;          // iOS's volume, for the phone's media volume
-    private android.media.AudioManager audio;
-    private int maxVolume;
-    private float guestVolume = -1;  // iOS's, the last said
-    private float sentVolume = -1;   // what the phone last told iOS
-    private volatile long guestAt;   // when iOS's last came
+    private android.media.AudioManager audio;  // the ringer mode (the volume is VolumeService's)
     private PanelView panel;
     private GuestQuickActions quickActions;
     private HomeReady homeReady;
@@ -106,7 +101,6 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
 
         audio = getSystemService(android.media.AudioManager.class);
-        maxVolume = Math.max(1, audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
         Device device = Device.current(this);
         watch = device == Device.WATCH;
         mac = device == Device.MAC;
@@ -488,9 +482,9 @@ public final class MainActivity extends Activity {
         }, "boot").start();
         if (!isInPictureInPictureMode()) openCameraLink();
         haptics = HapticLink.open(this);
-        volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
-        volume.start();
-        audio.registerAudioDeviceCallback(deviceCallback, volumeHandler);
+        // iOS's volume and the phone's, in a foreground service: iOS keeps running while
+        // iDroid is behind, and a cached process is frozen. The watch has no speaker of its own.
+        if (Device.current(this) != Device.WATCH) VolumeService.shown(this);
         volumeHandler.postDelayed(volumePoll, 1000);
         android.content.IntentFilter ringer = new android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
@@ -538,26 +532,14 @@ public final class MainActivity extends Activity {
     }
 
     private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    /** The phone's own volume, to iOS: only a change, and not while iOS's is landing. */
+    /** The panel's frame sample, once a second while the activity is started (the volume
+     *  this poll once carried is VolumeService's). */
     private final Runnable volumePoll = new Runnable() {
         @Override
         public void run() {
             panel.sampleFrames();
-            float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
-            boolean landing = android.os.SystemClock.uptimeMillis() - guestAt < 1500;
-            if (!landing && (sentVolume < 0 || Math.abs(v - sentVolume) > 0.5f / maxVolume)) {
-                sentVolume = v;
-                VolumeLink l = volume;
-                if (l != null) l.set(v);
-            }
             volumeHandler.postDelayed(this, 1000);
         }
-    };
-
-    /** An output came or went: its step can be Android's own, so iOS's is applied again. */
-    private final android.media.AudioDeviceCallback deviceCallback = new android.media.AudioDeviceCallback() {
-        @Override public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) { applyGuestVolume(); }
-        @Override public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removed) { applyGuestVolume(); }
     };
 
     @Override
@@ -567,38 +549,16 @@ public final class MainActivity extends Activity {
             camera.permissionResult(results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
     }
 
-    /**
-     * iOS's volume: the phone's media volume follows it, so the sound heard is the volume the
-     * iOS HUD shows (the keys are iOS's, and its HUD is the one that appears).
-     */
-    private void onGuestVolume(float v) {
-        guestVolume = v;
-        guestAt = android.os.SystemClock.uptimeMillis();
-        sentVolume = v;  // what the phone has now came from iOS
-        applyGuestVolume();
-    }
-
-    /** iOS's volume on the media stream; applied again as the output changes (a route, a
-     *  device of its own volume), which Android does without telling this app. */
-    private void applyGuestVolume() {
-        float v = guestVolume;
-        if (v < 0) return;
-        int step = Math.round(v * maxVolume);
-        if (step < 0) step = 0;
-        if (step > maxVolume) step = maxVolume;
-        if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) != step)
-            audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
-    }
-
     @Override
     protected void onStop() {
         if (camera != null) { camera.close(); camera = null; }
         if (haptics != null) { haptics.close(); haptics = null; }
         volumeHandler.removeCallbacks(volumePoll);
         panel.sampleFrames();
-        audio.unregisterAudioDeviceCallback(deviceCallback);
         unregisterReceiver(ringerMode);
-        if (volume != null) volume.stop();
+        // From here a change of Android's volume belongs to the app in front; the phone's level
+        // still reaches iOS, and goes to it again when iDroid comes back.
+        if (Device.current(this) != Device.WATCH) VolumeService.hidden(this);
         if (sound != null) sound.stop();
         link.stop();
         if (homeReady != null) homeReady.stop();
@@ -612,6 +572,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (Kernel.endListener == end) Kernel.endListener = null;
+        if (isFinishing()) VolumeService.stop(this);  // whatever device the settings say now
         super.onDestroy();
     }
 }
