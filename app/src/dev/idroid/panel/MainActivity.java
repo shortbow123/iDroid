@@ -78,6 +78,7 @@ public final class MainActivity extends Activity {
         android.widget.FrameLayout all = new android.widget.FrameLayout(this);
         all.addView(panel);
         macControls = new MacControls(this, () -> link);
+        macControls.setOnKeyboardChange(() -> syncPerformanceOverlay(isInPictureInPictureMode()));
         all.addView(macControls);
         return all;
     }
@@ -406,13 +407,20 @@ public final class MainActivity extends Activity {
         catch (java.io.IOException e) { android.util.Log.w("iDroidCamera", "Cannot serve camera", e); }
     }
 
+    private void syncPerformanceOverlay(boolean inPip) {
+        if (performance == null) return;
+        boolean hidden = !resumed || inPip
+                || (macControls != null && macControls.isKeyboardOpen());
+        performance.sync(hidden);
+    }
+
     @Override
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
         if (panel == null) return;
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
-            if (performance != null) performance.sync(true);
+            syncPerformanceOverlay(true);
             panel.cancelTouches();
             if (camera != null) { camera.close(); camera = null; }
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -422,7 +430,7 @@ public final class MainActivity extends Activity {
                 openCameraLink();
                 applyImmersiveMode();
                 updatePip();
-                if (performance != null) performance.sync(false);
+                syncPerformanceOverlay(false);
             }
         }
     }
@@ -435,7 +443,7 @@ public final class MainActivity extends Activity {
         updatePip();
         WindowBrightness.apply(this);
         applyImmersiveMode();
-        if (performance != null) performance.sync(isInPictureInPictureMode());
+        syncPerformanceOverlay(isInPictureInPictureMode());
     }
 
     @Override
