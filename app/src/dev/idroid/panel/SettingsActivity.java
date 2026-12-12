@@ -29,7 +29,7 @@ import java.io.InputStream;
 /**
  * The app's settings: what the launcher's shortcut opens (a long press on the app's icon,
  * res/xml/shortcuts.xml). Checking for a new version (UpdateCheck), Android's wallpaper or a
- * picture as iOS's (Wallpaper), reporting a problem on GitHub, the boot screen's log
+ * picture as iOS's (Wallpaper), iOS's camera on or off to save memory (GuestFiles), reporting a problem on GitHub, the boot screen's log
  * (BootLog), about the app, and the licenses. A task of its own (AndroidManifest.xml), so
  * that opening it leaves iOS's where it is.
  */
@@ -226,6 +226,19 @@ public final class SettingsActivity extends Activity {
             row(gpu, getString(R.string.settings_turnip_mode),
                     getString(R.string.settings_turnip_detail, getString(mode.label)), v -> chooseTurnipMode(mode));
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
+        }
+        if (current.ios() && GuestFiles.carriesCamera(this)) {
+            // With iOS's camera, cameracaptured draws through the GPU from boot, Camera open or
+            // not; off, it stays on the CPU and the GPU's host keeps that memory (GuestFiles).
+            boolean on = GuestFiles.cameraOn(this);
+            LinearLayout camera = group(null);
+            ui.switchRow(camera, current.words(getString(R.string.settings_camera)).toString(),
+                    current.words(getString(on ? R.string.settings_camera_on : R.string.settings_camera_off)).toString(), on,
+                    (button, checked) -> {
+                        GuestFiles.setCameraOn(this, checked);
+                        button.post(this::render);  // (not inside the switch's own callback)
+                    });
+            ui.footer(camera, current.words(getString(R.string.display_next_boot)));
         }
         if (Device.current(this) == Device.PHONE) {
             // The features of the running iOS, apart from how it is shown.

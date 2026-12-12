@@ -67,6 +67,7 @@ func usage() {
        fwprep decrypt IMAGE.aea OUT
        fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] DIR
        fwprep camera ROOT PROVIDER CAPABILITIES.json
+       fwprep camera -off ROOT
        fwprep registry DEVICETREE OUT.bin
        fwprep registry -root DIR [DEVICETREE]
        fwprep data -root DIR -ikernel PATH [-lockscreen]

@@ -52,7 +52,38 @@ final class GuestFiles {
         camera(c, root);
     }
 
+    /** The preference (in "panel") that turns iOS's camera off to save memory; on by default. */
+    static final String CAMERA = "guest_camera";
+
+    /** Whether the package carries the camera provider (scripts/build-camera.sh). */
+    static boolean carriesCamera(Context c) {
+        try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
+            return apk.getEntry("assets/camera/ISP.mediacapture") != null;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    static boolean cameraOn(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(CAMERA, true);
+    }
+
+    static void setCameraOn(Context c, boolean on) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(CAMERA, on).apply();
+    }
+
+    /**
+     * The camera provider, configured for this phone's lenses; or, where the user turned iOS's
+     * camera off in Settings, none: `fwprep camera -off` leaves the root as one prepared
+     * without it, and Gpu then keeps cameracaptured off the GPU, which with a provider costs
+     * the GPU's host hundreds of megabytes from boot (tiann/iDroid#586). Either way it holds
+     * from this boot on, the root being prepared again at every boot.
+     */
     private static void camera(Context c, File root) {
+        if (!cameraOn(c)) {
+            cameraOff(c, root);
+            return;
+        }
         File staging = new File(c.getFilesDir(), "camera-provider");
         if (copy(c, "assets/camera/", staging) == 0) return;
         try {
@@ -79,6 +110,24 @@ final class GuestFiles {
             } else if (p.exitValue() != 0) Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
         } catch (IOException | android.hardware.camera2.CameraAccessException | org.json.JSONException | SecurityException e) {
             Log.w(TAG, "Cannot prepare camera", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void cameraOff(Context c, File root) {
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        if (!fwprep.exists()) return;
+        try {
+            Process p = new ProcessBuilder(fwprep.getPath(), "camera", "-off", root.getPath())
+                    .redirectErrorStream(true)
+                    .redirectOutput(new File(c.getFilesDir(), "fwprep-camera.log")).start();
+            if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                Log.w(TAG, "Turning the camera off timed out");
+            } else if (p.exitValue() != 0) Log.w(TAG, "Turning the camera off failed (files/fwprep-camera.log)");
+        } catch (IOException e) {
+            Log.w(TAG, "Cannot turn the camera off", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

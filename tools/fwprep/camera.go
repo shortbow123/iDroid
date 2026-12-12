@@ -21,9 +21,14 @@ type cameraLens struct {
 
 const cameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"
 
+const cameraProvider = "System/Library/MediaCapture/ISP.mediacapture"
+
 func cameraCmd(args []string) error {
+	if len(args) == 2 && args[0] == "-off" {
+		return cameraOff(args[1])
+	}
 	if len(args) != 3 {
-		return fmt.Errorf("camera needs ROOT PROVIDER CAPABILITIES.json")
+		return fmt.Errorf("camera needs ROOT PROVIDER CAPABILITIES.json, or -off ROOT")
 	}
 	var lenses map[string]cameraLens
 	inventory, err := os.ReadFile(args[2])
@@ -63,7 +68,7 @@ func cameraCmd(args []string) error {
 	if len(module) == 0 {
 		return fmt.Errorf("empty camera provider")
 	}
-	target := filepath.Join(root, "System/Library/MediaCapture/ISP.mediacapture")
+	target := filepath.Join(root, cameraProvider)
 	if err = os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return err
 	}
@@ -77,6 +82,34 @@ func cameraCmd(args []string) error {
 		return err
 	}
 	return publishCameraServices(filepath.Join(root, registryDir, registryFile))
+}
+
+// cameraOff undoes what cameraCmd installs, for a phone whose user turned iOS's camera off
+// to save memory: without the provider, the app keeps cameracaptured off the GPU
+// (app/src/.../Gpu.java), where its pipelines and pools otherwise cost the host hundreds of
+// megabytes from boot whether or not the Camera app is opened (tiann/iDroid#586). The root
+// is left as one prepared without a camera: no provider, the firmware's own capture profile,
+// and no camera services in the registry, which would send clients down a path with no
+// provider behind it. The original profile is kept, so that turning the camera on again
+// configures it from the firmware's as before. The guest's camera preferences stay as the
+// user left them. Nothing to undo is not an error.
+func cameraOff(root string) error {
+	if err := os.Remove(filepath.Join(root, cameraProvider)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	path := filepath.Join(root, cameraProfile)
+	original, err := os.ReadFile(path + ".idroid-original")
+	if err == nil {
+		err = writeCameraFile(path, original)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	err = unpublishCameraServices(filepath.Join(root, registryDir, registryFile))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
 
 func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte, error) {
@@ -243,6 +276,45 @@ func publishCameraServices(path string) error {
 			}
 		}
 		platform.set("children", services)
+		return writeCameraFile(path, serializeRegistry(tree))
+	}
+	return fmt.Errorf("camera registry has no AppleARMPE")
+}
+
+// unpublishCameraServices takes the services publishCameraServices adds out of the
+// registry again, matched by name and class; a registry without them is left as it is.
+func unpublishCameraServices(path string) error {
+	tree, err := readRegistry(path)
+	if err != nil {
+		return err
+	}
+	camera := map[[2]string]bool{}
+	for _, s := range cameraServices(&ids{}) {
+		camera[[2]string{s.name, s.class}] = true
+	}
+	_, children, _ := registryNodes(tree)
+	for _, child := range children {
+		platform, services, _ := registryNodes(child)
+		class, _ := platform.get("class")
+		if class != vStr("AppleARMPE") {
+			continue
+		}
+		kept := vArray{}
+		for _, entry := range services {
+			node, _, _ := registryNodes(entry)
+			name, _ := node.get("name")
+			cls, _ := node.get("class")
+			n, _ := name.(vStr)
+			c, _ := cls.(vStr)
+			if camera[[2]string{string(n), string(c)}] {
+				continue
+			}
+			kept = append(kept, entry)
+		}
+		if len(kept) == len(services) {
+			return nil
+		}
+		platform.set("children", kept)
 		return writeCameraFile(path, serializeRegistry(tree))
 	}
 	return fmt.Errorf("camera registry has no AppleARMPE")
