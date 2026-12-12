@@ -413,6 +413,12 @@ struct Client {
   std::string name = "?";  // its process, for the log
   bool draws_poster = false;
   bool compositor = false;
+  // Its pipeline creates go to the device one at a time (Host::kOneCreateWait says how long
+  // one waits for its turn), and `creates` is held over each; `creates_waited_out` counts those
+  // that waited the whole time and went ahead beside the one before (guarded by Host::lock_).
+  bool one_create = false;
+  std::timed_mutex creates;
+  uint64_t creates_waited_out = 0;
   int connections = 0;
   int calls = 0;  // in flight
   std::atomic<bool> closed{false};  // its close has begun: no call starts
@@ -1213,6 +1219,14 @@ class Host {
     c.draws_poster = !strcmp(name, "MercuryPosterEx");
     // backboardd can import the poster before its first present or while the panel is blank.
     c.compositor = !strcmp(name, "backboardd");
+    // cameracaptured starts at boot whether or not the Camera is ever opened (SpringBoard's
+    // flashlight is one of its services) and makes thousands of compute pipelines as it starts,
+    // each a translation on one of the library's compile threads. Many of its threads make them
+    // at once, and so its translations can take every compile thread but one, and as many of the
+    // phone's cores, while SpringBoard and backboardd draw the Home Screen: on a slower phone the
+    // screen stops (tiann/iDroid#370, #554, #619). One at a time, they take one core at the most,
+    // and the others' creates find threads free. None of them is drawn before the Camera opens.
+    c.one_create = !strcmp(name, "cameracaptured");
   }
 
   Client* new_client(int peer) {
@@ -1417,6 +1431,7 @@ class Host {
       all += "; refusal cache hits " + std::to_string(c.refusal_cache_hits);
       c.refusal_cache_hits = 0;
     }
+    if (c.creates_waited_out) all += "; creates past their wait so far " + std::to_string(c.creates_waited_out);
     if (!all.empty() && !asleep.empty()) all += ";";
     all += asleep;
     say("calls: %s: %llu in %.2f s, %.1f ms here;%s", c.name.c_str(), (unsigned long long)count,
@@ -1749,7 +1764,20 @@ class Host {
         std::vector<uint8_t> message(struct_in, struct_in + size);
         if (type == RGFX_CMD_TEXTURE_FROM_IOSURFACE && size >= sizeof(RgfxTextureFromIOSurface))
           prepare_surface_texture(c, message);
+        // A one-create client's pipeline create waits for its last to be answered (Client).
+        std::unique_lock<std::timed_mutex> one_at_a_time(c.creates, std::defer_lock);
+        if (c.one_create && rgfxSubmitIsPipelineCreate(type) && !one_at_a_time.try_lock_for(kOneCreateWait)) {
+          uint64_t waited_out;
+          {
+            std::lock_guard<std::mutex> hold(lock_);
+            waited_out = ++c.creates_waited_out;
+          }
+          if (waited_out == 1)
+            say("client %s: a pipeline create waited %lld s for the one before, and goes beside it",
+                c.name.c_str(), static_cast<long long>(kOneCreateWait.count()));
+        }
         int32_t r = post(std::move(message), reply_type, &reply, &seqno, gone);
+        if (one_at_a_time.owns_lock()) one_at_a_time.unlock();
         bool closed_since;
         {
           std::lock_guard<std::mutex> hold(lock_);
@@ -3133,6 +3161,10 @@ class Host {
   // And how much each client's cache holds, at most: entries, and their bytes.
   static constexpr size_t kRefusalCacheEntries = 512;
   static constexpr size_t kRefusalCacheBytes = size_t{1} << 20;
+  // How long a pipeline create of a one-create client (Client::one_create) waits for the one
+  // before it: past this the one before is held (a kernel whose compile runs in a helper, a
+  // driver's slow compile), and the create goes ahead beside it rather than wait with it.
+  static constexpr auto kOneCreateWait = std::chrono::seconds(2);
   std::map<uint64_t, std::unique_ptr<Client>> clients_;
   uint64_t client_ids_ = 0;
   RgfxContextSlots slots_ = kRgfxContextSlotsEmpty;
