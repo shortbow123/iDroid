@@ -23,10 +23,10 @@ Signed-off-by: Claude <noreply@anthropic.com>
  3 files changed, 10 insertions(+), 9 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 4e2cc60795fcf9135721afdd0b4e8fbb4b372b5c..84d783192048506cb9afe25c36454c31e4060599 100644
+index 23ae3f369de5fc4a27f8d8ed1ea2164dd107763f..3f9f705ce901536cd1fdcfff030dd870b6a11b54 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -3064,10 +3064,11 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+@@ -3077,10 +3077,11 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
    of `CloseRows`: one Vulkan copy region takes no row stride below its width, and one region a
    row, each at its row's own buffer offset, would build it with no extra copy.
  - A texture of a two-plane YCbCr format held as its planes (`Buffer::new_ycbcr_texture`:
@@ -60,10 +60,10 @@ index 81e3b176cfbbc3e26445361a08f094fc578173b2..a4a8da438d22d09d3f9dfe0c31fd6744
      /// (`LoweringInputs::two_plane_slots`, `LoweringInputs::two_plane_handles`), each a
      /// translation and its pipelines' compiles at encode, counted also in
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 0aafd357736cd34855eaae638bd9ffc03252315c..5ada3b266ca5cd2e89494ef6761ab1cbcf1eed5e 100644
+index 012f66fa7447d233dd64c376317be9bf3a60f136..dae4d4ede2cc646a1f70fa692df79edfc89ce1b1 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -8488,8 +8488,8 @@ impl Buffer {
+@@ -8581,8 +8581,8 @@ impl Buffer {
  
      /// `newTextureWithDescriptor:iosurface:plane:` of plane 0 of a two-plane YCbCr surface whose
      /// bytes this buffer holds: a texture of `descriptor`'s format held as its planes

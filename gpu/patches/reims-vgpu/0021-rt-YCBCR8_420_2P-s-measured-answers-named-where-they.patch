@@ -30,10 +30,10 @@ Signed-off-by: Claude <noreply@anthropic.com>
  1 file changed, 42 insertions(+), 14 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 068b04e809d0dd75bbd8be26f8c3b99e1cee7b39..e36f623705b79fa1fcf723abc1578bce8f065f0d 100644
+index 60a27f897f774ef50e42a6a248c8eac5493a5b07..cd046ef3255fadd36ce6f4451dc831dd9094b0ab 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -3275,9 +3275,21 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+@@ -3323,9 +3323,21 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
  /// `'444f'` for 8-bit 4:4:4. The matrix is the surface's
  /// `kIOSurfaceYCbCrMatrix`: `ITU_R_601_4`, `ITU_R_709_2` and `ITU_R_2020` are rt's BT.601, BT.709
  /// and BT.2020. `YCBCR8_420_2P` and `YCBCR8_444_2P` textures over a surface with none read as BT.601
@@ -58,7 +58,7 @@ index 068b04e809d0dd75bbd8be26f8c3b99e1cee7b39..e36f623705b79fa1fcf723abc1578bce
  ///
  /// A texture of codes reads neither the range nor the matrix (read from code: metal2vulkan's
  /// `lower::texture::planes` reads them in its conversions alone, and its texel of codes is red
-@@ -4613,7 +4625,7 @@ mod tests {
+@@ -4661,7 +4673,7 @@ mod tests {
  
      /// Textures of four of the five two-plane YCbCr formats rt holds as their planes, over plane
      /// 0 of a 4 x 2 surface a Shared buffer stands for, on the GPU the test holds: `YCBCR8_420_2P`
@@ -67,7 +67,7 @@ index 068b04e809d0dd75bbd8be26f8c3b99e1cee7b39..e36f623705b79fa1fcf723abc1578bce
      /// over a `'420f'` surface, `RGB8_444_2P` over a `'444v'` one of BT.709 and `YCBCR8_444_2P`
      /// over a `'444f'` one with no matrix. Each is made, answers its descriptor, carries the
      /// surface's range and matrix in its word, and a kernel's nearest samples read Metal's texels
-@@ -4763,18 +4775,25 @@ mod tests {
+@@ -4811,18 +4823,25 @@ mod tests {
          // Metal's texel of luma code `y` and the chroma pair, packed as `sample_k` packs it: a
          // format of codes red Cr, green Y and blue Cb; a converted one, each channel `v / 2048`,
          // `v = clamp((L + kb Cb' + kr Cr' + 2048) >> 12, 0, 2048)` of the channel's `(kb, kr)` of
@@ -101,7 +101,7 @@ index 068b04e809d0dd75bbd8be26f8c3b99e1cee7b39..e36f623705b79fa1fcf723abc1578bce
                  _ => (false, [(0, 13806), (-1540, -5349), (17614, -1)]),
              };
              let u = 2 - 2 * u32::try_from(ten).expect("0 or 1");
-@@ -4804,6 +4823,14 @@ mod tests {
+@@ -4852,6 +4871,14 @@ mod tests {
          let (bt601, bt709) = (rt::YCbCrMatrix::Bt601, rt::YCbCrMatrix::Bt709);
          let cases = [
              (500, b"420f", None, (full, bt601), 8, (2, 1)),
@@ -116,7 +116,7 @@ index 068b04e809d0dd75bbd8be26f8c3b99e1cee7b39..e36f623705b79fa1fcf723abc1578bce
              (540, b"420f", None, (full, bt601), 8, (2, 1)),
              (
                  542,
-@@ -4847,7 +4874,7 @@ mod tests {
+@@ -4895,7 +4922,7 @@ mod tests {
              );
              let ten = usize::from(bits == 10);
              let want: Vec<u32> = [0, 0, 0, 0, 0, 1, 2, 3]
@@ -125,7 +125,7 @@ index 068b04e809d0dd75bbd8be26f8c3b99e1cee7b39..e36f623705b79fa1fcf723abc1578bce
                  .to_vec();
              let got = sampled(&texture);
              match pf {
-@@ -4868,7 +4895,8 @@ mod tests {
+@@ -4916,7 +4943,8 @@ mod tests {
          assert!(over(505, &surface(b"x420", bt2020, 10, (2, 1))).is_none());
          assert!(over(505, &surface(b"x420", None, 10, (2, 1))).is_none());
          assert!(over(500, &surface(b"444f", None, 8, (2, 1))).is_none());
