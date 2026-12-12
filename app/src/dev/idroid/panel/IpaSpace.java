@@ -24,9 +24,10 @@ final class IpaSpace {
         private static final long serialVersionUID = 1L;
         final long needed, free;
 
-        Full(long bytes, long free) {
+        Full(long bytes, long free, boolean knownPayload) {
             super("Insufficient storage to unpack IPA");
-            needed = bytes > Long.MAX_VALUE - RESERVE ? Long.MAX_VALUE : bytes + RESERVE;
+            // 流式解包只知道下一块的大小，不把它当作整个安装的空间需求。
+            needed = knownPayload ? (bytes > Long.MAX_VALUE - RESERVE ? Long.MAX_VALUE : bytes + RESERVE) : -1;
             this.free = free;
         }
     }
@@ -51,8 +52,12 @@ final class IpaSpace {
     }
 
     void check(long bytes) throws Full {
+        refresh(bytes, bytes > 0);
+    }
+
+    private void refresh(long bytes, boolean knownPayload) throws Full {
         long free = available.getAsLong();
-        if (free < RESERVE || bytes > free - RESERVE) throw new Full(bytes, free);
+        if (free < RESERVE || bytes > free - RESERVE) throw new Full(bytes, free, knownPayload);
         remaining = Math.min(INTERVAL, free - RESERVE);
         entries = 0;
     }
@@ -63,7 +68,7 @@ final class IpaSpace {
     }
 
     void beforeWrite(int count) throws Full {
-        if (remaining < count) check(count);
+        if (remaining < count) refresh(count, false);
         remaining -= count;
     }
 }

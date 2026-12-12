@@ -6,11 +6,11 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
-import android.content.res.AssetFileDescriptor;
 import android.provider.OpenableColumns;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -132,7 +132,8 @@ final class Installer {
                 if (!part.renameTo(new File(inbox, job.id))) throw new IOException("Cannot publish IPA");
             }
         } catch (IpaSpace.Full e) {
-            failure = c.getString(R.string.ipa_no_space, Setup.bytes(e.needed), Setup.bytes(e.free));
+            failure = e.needed < 0 ? c.getString(R.string.ipa_storage_full)
+                    : c.getString(R.string.ipa_no_space, Setup.bytes(e.needed), Setup.bytes(e.free));
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "Cannot unpack IPA", e);
             failure = diskFull(e) ? c.getString(R.string.ipa_storage_full)

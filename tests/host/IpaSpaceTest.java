@@ -15,7 +15,7 @@ public final class IpaSpaceTest {
             work.run();
             throw new AssertionError("Insufficient storage accepted");
         } catch (IpaSpace.Full e) {
-            if (e.needed != expected || e.needed <= e.free) throw new AssertionError(e);
+            if (e.needed != expected || (expected >= 0 && e.needed <= e.free)) throw new AssertionError(e);
         }
     }
 
@@ -47,11 +47,12 @@ public final class IpaSpaceTest {
         space.check(0);
         for (int i = 0; i < 16; i++) space.beforeWrite(65536);
         available[0] = reserve + 1024;
-        rejected(() -> space.beforeWrite(65536), reserve + 65536);
+        rejected(() -> space.beforeWrite(65536), -1);
         space.check(0);
         for (int i = 0; i < 127; i++) space.entry();
         available[0] = reserve - 1;
-        rejected(space::entry, reserve);
+        rejected(space::entry, -1);
+        rejected(() -> space.check(0), -1);
         available[0] = reserve + 65536;
         space.check(0);
         space.beforeWrite(65536);
