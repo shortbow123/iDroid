@@ -177,6 +177,15 @@ public final class SettingsActivity extends Activity {
                     v -> InstallActivity.pick(this));
             row(g, getString(R.string.ipa_history), getString(R.string.ipa_history_detail),
                     v -> { Installer.recover(this); InstallHistory.show(this); });
+            // Off by default: a file the user chose is deleted only if they ask for it.
+            android.content.SharedPreferences ipaPrefs = getSharedPreferences("panel", MODE_PRIVATE);
+            boolean deleteIpa = ipaPrefs.getBoolean(IpaSources.DELETE_AFTER, false);
+            ui.switchRow(g, getString(R.string.settings_delete_ipa),
+                    getString(deleteIpa ? R.string.settings_delete_ipa_on : R.string.settings_delete_ipa_off), deleteIpa,
+                    (button, checked) -> {
+                        ipaPrefs.edit().putBoolean(IpaSources.DELETE_AFTER, checked).apply();
+                        button.post(this::render);
+                    });
         }
         if (current == Device.PHONE && MainActivity.hasPip(this)) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);

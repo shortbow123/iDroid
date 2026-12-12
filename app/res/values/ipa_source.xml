@@ -1,0 +1,12 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Deleting the IPA file once its app has installed (IpaSources, Installer, InstallHistory). -->
+<resources>
+    <string name="settings_delete_ipa">Delete IPA files after they install</string>
+    <string name="settings_delete_ipa_on">A file chosen with Install IPA is deleted once its app has installed</string>
+    <string name="settings_delete_ipa_off">IPA files are kept. The installation history offers to delete each one</string>
+    <string name="ipa_delete_source">Delete the IPA file</string>
+    <string name="ipa_source_deleted">IPA file deleted</string>
+    <string name="ipa_source_gone">The IPA file is no longer there</string>
+    <string name="ipa_source_changed">The IPA file changed after it was chosen, so it was kept</string>
+    <string name="ipa_source_failed">Could not delete the IPA file. Delete it in your file manager</string>
+</resources>

@@ -25,7 +25,11 @@ public final class InstallActivity extends Activity {
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                .setType("*/*");
+                .setType("*/*")
+                // Write, kept past this activity: what deleting the file once its app has
+                // installed needs (Settings switch, or the history's offer; IpaSources).
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try {
             source.startActivityForResult(pick, PICK_IPA);
         } catch (android.content.ActivityNotFoundException e) {
@@ -49,6 +53,7 @@ public final class InstallActivity extends Activity {
             Toast.makeText(source, R.string.ipa_invalid_selection, Toast.LENGTH_LONG).show();
             return;
         }
+        keep(source, data, selected);
         Intent open = new Intent(source, InstallActivity.class)
                 .setAction(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, selected)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -59,6 +64,24 @@ public final class InstallActivity extends Activity {
             source.startActivity(open);
         } catch (SecurityException e) {
             Toast.makeText(source, R.string.ipa_invalid_selection, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * Keeps the picker's write permission for each file, where its provider gives one that
+     * lasts: Installer then remembers the file so it can be deleted after its app installs.
+     * Nothing is deleted here; a file whose provider gives no such permission is only read.
+     */
+    private static void keep(Activity source, Intent data, ArrayList<Uri> selected) {
+        int wanted = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        if ((data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) == 0
+                || (data.getFlags() & wanted) != wanted) return;
+        for (Uri u : selected) {
+            try {
+                source.getContentResolver().takePersistableUriPermission(u, wanted);
+            } catch (SecurityException e) {
+                android.util.Log.i("iDroid", "IPA file cannot be kept writable: " + u);
+            }
         }
     }
 
@@ -81,6 +104,7 @@ public final class InstallActivity extends Activity {
             // A provider that does not say the name: the contents decide (Installer).
             if (name != null && !name.toLowerCase(Locale.ROOT).endsWith(".ipa")) {
                 Toast.makeText(this, getString(R.string.ipa_not_ipa, name), Toast.LENGTH_LONG).show();
+                Installer.release(this, u);  // kept by keep() for an install that will not happen
                 continue;
             }
             if (clip == null) clip = ClipData.newRawUri(null, u);

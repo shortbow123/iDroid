@@ -21,6 +21,8 @@ final class InstallHistory {
     private final Activity activity;
     private final Device device;
     private final InstallJobs jobs;
+    private final IpaSources sources;
+    private final java.io.File home;
     private final LinearLayout rows;
     private final ProgressBar progress;
     private final float scale;
@@ -36,7 +38,9 @@ final class InstallHistory {
         activity = a;
         ui = new Ui(a);
         device = Device.current(a);
-        jobs = new InstallJobs(device.home(a));
+        home = device.home(a);
+        jobs = new InstallJobs(home);
+        sources = new IpaSources(home);
         scale = a.getResources().getDisplayMetrics().density;
         rows = column();
         progress = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
@@ -96,19 +100,31 @@ final class InstallHistory {
                 return;
             }
             List<InstallJobs.Job> all = jobs.list();
+            java.util.Map<String, IpaSources.Source> files = new java.util.HashMap<>();
+            boolean due = false;
+            for (IpaSources.Source s : sources.all()) files.put(s.job, s);
+            for (InstallJobs.Job j : all) {
+                IpaSources.Source s = files.get(j.id);
+                if (s != null && IpaSources.action(s, j.stage, j.finished()) == IpaSources.Action.DELETE) due = true;
+            }
+            if (due) Installer.sweep(activity, home);  // the switch was on: delete it now
             activity.runOnUiThread(() -> {
                 if (activity.isDestroyed() || activity.isFinishing() || !dialog.isShowing()) {
                     timer.shutdownNow();
                     return;
                 }
-                render(all);
+                render(all, files);
             });
         }, 0, 450, TimeUnit.MILLISECONDS);
     }
 
-    private void render(List<InstallJobs.Job> all) {
+    private void render(List<InstallJobs.Job> all, java.util.Map<String, IpaSources.Source> files) {
         StringBuilder state = new StringBuilder();
-        for (InstallJobs.Job j : all) state.append(j.id).append(j.stage).append(j.bytes).append(j.detail);
+        for (InstallJobs.Job j : all) {
+            state.append(j.id).append(j.stage).append(j.bytes).append(j.detail);
+            IpaSources.Source s = files.get(j.id);
+            if (s != null) state.append(s.state);
+        }
         if (state.toString().equals(last)) return;
         last = state.toString();
         rows.removeAllViews();
@@ -133,8 +149,37 @@ final class InstallHistory {
             if (j.bytes > 0) time += "   ·   " + activity.getString(R.string.ipa_unpacked, Setup.bytes(j.bytes));
             label(item, time, 12, ui.textSecondary);
             if (!j.detail.isEmpty()) label(item, detail(j.detail), 13, ui.warn);
+            IpaSources.Source file = files.get(j.id);
+            if (file != null) source(item, j, file);
         }
         progress.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
+    }
+
+    /** What became of the IPA file of an installed job, or the offer to delete it. */
+    private void source(LinearLayout item, InstallJobs.Job j, IpaSources.Source file) {
+        switch (IpaSources.action(file, j.stage, j.finished())) {
+            case OFFER: {
+                String size = file.size > 0 ? " (" + Setup.bytes(file.size) + ")" : "";
+                TextView delete = label(item, activity.getString(R.string.ipa_delete_source) + size, 15, ui.accent);
+                delete.setMinHeight(dp(40));
+                delete.setGravity(Gravity.CENTER_VERTICAL);
+                delete.setOnClickListener(v -> {
+                    v.setEnabled(false);
+                    Installer.deleteSource(activity, home, j.id);
+                });
+                break;
+            }
+            case DONE:
+                switch (file.state) {
+                    case "deleted": label(item, activity.getString(R.string.ipa_source_deleted), 13, ui.textSecondary); break;
+                    case "gone": label(item, activity.getString(R.string.ipa_source_gone), 13, ui.textSecondary); break;
+                    case "changed": label(item, activity.getString(R.string.ipa_source_changed), 13, ui.warn); break;
+                    default: label(item, activity.getString(R.string.ipa_source_failed), 13, ui.warn); break;
+                }
+                break;
+            default:
+                break;
+        }
     }
 
     /** The palette's colour for a stage that is not running: done, failed, or in between. */
