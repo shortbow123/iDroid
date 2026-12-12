@@ -77,7 +77,8 @@ final class GuestFiles {
      * camera off in Settings, none: `fwprep camera -off` leaves the root as one prepared
      * without it, and Gpu then keeps cameracaptured off the GPU, which with a provider costs
      * the GPU's host hundreds of megabytes from boot (tiann/iDroid#586). Either way it holds
-     * from this boot on, the root being prepared again at every boot.
+     * from this boot on, the root being prepared again at every boot. Off takes iOS's
+     * flashlight with it: the provider is what passes its level to TorchLink.
      */
     private static void camera(Context c, File root) {
         if (!cameraOn(c)) {

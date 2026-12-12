@@ -159,7 +159,7 @@
     <string name="settings_device_busy">正在下载或安装固件，请先暂停或等它完成。</string>
     <string name="settings_camera">iOS 相机</string>
     <string name="settings_camera_on">已开启。从启动起占用额外的 GPU 内存，即使未打开相机。</string>
-    <string name="settings_camera_off">已关闭以节省内存，适合 8 GB 或更小内存的手机。iOS 应用无法使用相机。</string>
+    <string name="settings_camera_off">已关闭以节省内存，适合 8 GB 或更小内存的手机。iOS 应用无法使用相机，手电筒也无法使用。</string>
     <string name="settings_turnip_mode">Turnip GPU 模式</string>
     <string name="settings_turnip_detail">%1$s · 下次启动时生效</string>
     <string name="settings_turnip_safe">安全模式（禁用 UBWC）</string>

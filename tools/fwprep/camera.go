@@ -92,7 +92,8 @@ func cameraCmd(args []string) error {
 // and no camera services in the registry, which would send clients down a path with no
 // provider behind it. The original profile is kept, so that turning the camera on again
 // configures it from the firmware's as before. The guest's camera preferences stay as the
-// user left them. Nothing to undo is not an error.
+// user left them. iOS's flashlight goes too: its TorchLevel is the provider's (guest/camera).
+// Nothing to undo is not an error.
 func cameraOff(root string) error {
 	if err := os.Remove(filepath.Join(root, cameraProvider)); err != nil && !os.IsNotExist(err) {
 		return err

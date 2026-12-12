@@ -161,7 +161,7 @@
     <string name="settings_device_busy">A firmware is being downloaded or installed. Pause it or let it finish first.</string>
     <string name="settings_camera">iOS Camera</string>
     <string name="settings_camera_on">On. Uses extra GPU memory from boot, even when Camera isn\'t open.</string>
-    <string name="settings_camera_off">Off to save memory, for phones with 8 GB of RAM or less. iOS apps can\'t use the camera.</string>
+    <string name="settings_camera_off">Off to save memory, for phones with 8 GB of RAM or less. iOS apps can\'t use the camera, and the flashlight doesn\'t work.</string>
     <string name="settings_turnip_mode">Turnip GPU Mode</string>
     <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Safe (No UBWC)</string>
