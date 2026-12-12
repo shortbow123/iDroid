@@ -35,6 +35,8 @@ if [ -x "$CXX" ]; then
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     tests/host/xattrtest.cpp kernel/darwin.cpp kernel/path.cpp -o build/host/xattrtest
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
+    tests/host/memleveltest.cpp -o build/host/memleveltest
+  "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     tests/host/iflisttest.cpp kernel/iflist.cpp -o build/host/iflisttest
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     tests/host/torchtest.cpp kernel/torch.cpp kernel/hostlink.cpp kernel/shm.cpp -o build/host/torchtest
@@ -83,6 +85,11 @@ if [ "$TARGET" = local ] && [ ! -x build/host/iflisttest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/iflisttest.cpp kernel/iflist.cpp -o build/host/iflisttest
 fi
+# memleveltest reads only the kernel's header: this machine builds it too.
+if [ "$TARGET" = local ] && [ ! -x build/host/memleveltest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/memleveltest.cpp -o build/host/memleveltest
+fi
 if [ "$TARGET" = local ] && [ ! -x build/host/msgtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/msgtest.cpp kernel/ipc.cpp kernel/shm.cpp -o build/host/msgtest
@@ -113,6 +120,8 @@ if [ "$TARGET" = local ]; then
   build/host/fdtest
   build/host/waittest
   build/host/socktest
+  chmod 755 build/host/memleveltest
+  build/host/memleveltest
   build/host/stattest
   build/host/xattrtest
   build/host/iflisttest
@@ -131,6 +140,8 @@ adb shell /data/local/tmp/idroid/pathtest
 adb shell /data/local/tmp/idroid/fdtest
 adb shell /data/local/tmp/idroid/waittest
 adb shell /data/local/tmp/idroid/socktest
+adb push -q build/host/memleveltest /data/local/tmp/idroid/ >/dev/null
+adb shell /data/local/tmp/idroid/memleveltest
 adb shell /data/local/tmp/idroid/stattest
 adb shell /data/local/tmp/idroid/xattrtest
 adb shell /data/local/tmp/idroid/iflisttest
