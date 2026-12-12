@@ -306,7 +306,7 @@ final class Kernel {
     private static volatile File endFile;  // the running system's END
     private static volatile long bootedAt;  // when it started (elapsedRealtime)
     /**
-     * A watch's system says nothing when it is up (HomeReady is the phone's): a restart it asks
+     * A Mac's or watch's system says nothing when it is up (HomeReady is iOS's): a restart it asks
      * for sooner than this after its start is taken for one during its boot.
      */
     private static final long WATCH_UP_MS = 120_000;
@@ -366,9 +366,12 @@ final class Kernel {
         t.start();
     }
 
-    /** Whether the system that runs has come up: its Home Screen, or for a watch, its time. */
+    /**
+     * Whether the system that runs has come up: its Home Screen for iOS, a phone's or an iPad's
+     * (the installer's daemon, which both have, says so: HomeReady), or for another, its time.
+     */
     private static boolean cameUp(Context c) {
-        if (Device.current(c) == Device.PHONE) return HomeReady.isSince(c, 0);
+        if (Device.current(c).ios()) return HomeReady.isSince(c, 0);
         return android.os.SystemClock.elapsedRealtime() - bootedAt >= WATCH_UP_MS;
     }
 

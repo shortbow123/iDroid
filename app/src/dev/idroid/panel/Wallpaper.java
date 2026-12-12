@@ -186,8 +186,13 @@ final class Wallpaper {
         if (done != null && r != null) new Handler(Looper.getMainLooper()).post(() -> done.done(r));
     }
 
-    /** null: not followed, or nothing to do. */
+    /**
+     * null: not followed, or nothing to do. The phone's alone, as its settings are: with an iPad,
+     * Mac or watch chosen, Kernel.home is that device's, which the picture (cut to the phone's
+     * panel) is not for.
+     */
     private static synchronized Result follow(Context c) {
+        if (Device.current(c) != Device.PHONE) return null;
         if (!follows(c) || !Kernel.hasFirmware(c) || !supported(c)) return null;
         if (!mayRead(c)) return Result.FAILED;
         WallpaperManager wm = WallpaperManager.getInstance(c);
