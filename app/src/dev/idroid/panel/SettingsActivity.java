@@ -160,15 +160,6 @@ public final class SettingsActivity extends Activity {
 
     // ---- the pages ----
 
-    @Override
-    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(request, permissions, results);
-        if (request == MicLink.REQUEST) {
-            MicLink.toggle(this, results.length > 0 && results[0] == 0);
-            render();
-        }
-    }
-
     private void main() {
         title.setText(R.string.settings_title);
         LinearLayout g = group(null);
@@ -472,6 +463,12 @@ public final class SettingsActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == MicLink.REQUEST) {  // the Microphone switch: on only once Android allows it
+            MicLink.toggle(this, results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED);
+            render();
+            return;
+        }
         if (request != REQUEST_READ) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             follow();
