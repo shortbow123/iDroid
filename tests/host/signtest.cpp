@@ -5,6 +5,7 @@
 // already-signed binaries, safe skipping of non-Mach-O files and symlinks, atomic
 // temp-file safety without colliding with existing bundle entries, and an app's main
 // executable signed with a team and entitlements (XML and DER, in their special slots).
+// Also the installer's check of an app's executable (guest/installer/exe_check.h).
 //   scripts/test-host.sh
 #include <dirent.h>
 #include <fcntl.h>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "../../guest/installer/adhoc_sign.h"
+#include "../../guest/installer/exe_check.h"
 
 static int failures;
 
@@ -227,6 +229,100 @@ static bool verify_signed_slice(const uint8_t* d, size_t len, const char* want_i
     if (memcmp(cd + hash_off + (size_t)i * 32u, expect, 32) != 0) return false;
   }
   return true;
+}
+
+static void put_be32(std::vector<uint8_t>& b, size_t at, uint32_t v) {
+  b[at] = (uint8_t)(v >> 24); b[at + 1] = (uint8_t)(v >> 16); b[at + 2] = (uint8_t)(v >> 8); b[at + 3] = (uint8_t)v;
+}
+
+// A fat file of `slices` (cputype, Mach-O), each at a 16 KiB boundary; 64-bit fat header if fat64.
+static std::vector<uint8_t> make_fat(const std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& slices,
+                                     bool fat64, uint64_t bad_offset = 0) {
+  std::vector<uint8_t> b(0x4000, 0);
+  put_be32(b, 0, fat64 ? EXE_CHECK_FAT_MAGIC_64 : EXE_CHECK_FAT_MAGIC);
+  put_be32(b, 4, (uint32_t)slices.size());
+  size_t each = fat64 ? 32 : 20;
+  for (size_t i = 0; i < slices.size(); ++i) {
+    uint64_t off = b.size();
+    size_t a = 8 + i * each;
+    put_be32(b, a, slices[i].first);
+    if (fat64) {
+      uint64_t o = bad_offset ? bad_offset : off;
+      put_be32(b, a + 8, (uint32_t)(o >> 32)); put_be32(b, a + 12, (uint32_t)o);
+      put_be32(b, a + 16, 0); put_be32(b, a + 20, (uint32_t)slices[i].second.size());
+      put_be32(b, a + 24, 14);
+    } else {
+      put_be32(b, a + 8, bad_offset ? (uint32_t)bad_offset : (uint32_t)off);
+      put_be32(b, a + 12, (uint32_t)slices[i].second.size());
+      put_be32(b, a + 16, 14);
+    }
+    b.insert(b.end(), slices[i].second.begin(), slices[i].second.end());
+    b.resize(adhoc_align_up(b.size(), 0x4000), 0);
+  }
+  return b;
+}
+
+static enum ExeCheckResult exe_check_bytes(const std::string& path, const std::vector<uint8_t>& bytes) {
+  if (!write_file(path, bytes.data(), bytes.size())) return EXE_CHECK_READ_ERROR;
+  int fd = open(path.c_str(), O_RDONLY);
+  if (fd < 0) return EXE_CHECK_READ_ERROR;
+  enum ExeCheckResult r = exe_check_fd(fd, bytes.size());
+  close(fd);
+  unlink(path.c_str());
+  return r;
+}
+
+static void test_exe_check(const std::string& dir) {
+  const std::string p = dir + "/Exe";
+  const uint32_t x86_64 = 0x01000007u;
+  std::vector<uint8_t> arm = make_macho(ADHOC_CPU_TYPE_ARM64, ADHOC_MH_EXECUTE, 0x8000, 0x1000);
+  std::vector<uint8_t> intel = make_macho(x86_64, ADHOC_MH_EXECUTE, 0x8000, 0x1000);
+  check(exe_check_bytes(p, arm) == EXE_CHECK_OK, "exe_check: thin arm64 executable");
+  check(exe_check_bytes(p, intel) == EXE_CHECK_NO_ARM64, "exe_check: thin x86_64 has no arm64 code");
+  const char link[] = "../Real.app/Real";  // what a ZIP link entry becomes when unpacked as a file
+  check(exe_check_bytes(p, std::vector<uint8_t>(link, link + sizeof link - 1)) == EXE_CHECK_TOO_SHORT,
+        "exe_check: a link's text is too short to be a program");
+  check(exe_check_bytes(p, {}) == EXE_CHECK_TOO_SHORT, "exe_check: an empty file");
+  std::vector<uint8_t> zip(4096, 0x41);
+  zip[0] = 'P'; zip[1] = 'K'; zip[2] = 3; zip[3] = 4;
+  check(exe_check_bytes(p, zip) == EXE_CHECK_NO_ARM64, "exe_check: not a Mach-O");
+
+  std::vector<uint8_t> cut(arm.begin(), arm.begin() + 100);
+  check(exe_check_bytes(p, cut) == EXE_CHECK_CUT_SHORT, "exe_check: load commands past the end");
+  std::vector<uint8_t> huge = arm;
+  adhoc_put_le32(&huge[20], 0xFFFFFFF0u);
+  check(exe_check_bytes(p, huge) == EXE_CHECK_CUT_SHORT, "exe_check: an absurd sizeofcmds");
+
+  // LC_ENCRYPTION_INFO_64 appended to the commands (there is room before __TEXT's code).
+  for (uint32_t cryptid : {1u, 0u}) {
+    std::vector<uint8_t> enc = arm;
+    uint32_t ncmds = adhoc_le32(&enc[16]), size = adhoc_le32(&enc[20]);
+    size_t at = 32 + size;
+    adhoc_put_le32(&enc[at], EXE_CHECK_LC_ENCRYPTION_INFO_64);
+    adhoc_put_le32(&enc[at + 4], 24);
+    adhoc_put_le32(&enc[at + 8], 0x4000);
+    adhoc_put_le32(&enc[at + 12], 0x4000);
+    adhoc_put_le32(&enc[at + 16], cryptid);
+    adhoc_put_le32(&enc[16], ncmds + 1);
+    adhoc_put_le32(&enc[20], size + 24);
+    check(exe_check_bytes(p, enc) == (cryptid ? EXE_CHECK_ENCRYPTED : EXE_CHECK_OK),
+          cryptid ? "exe_check: App Store encrypted (cryptid 1)" : "exe_check: cryptid 0 is not encrypted");
+    if (cryptid) {
+      check(exe_check_bytes(p, make_fat({{x86_64, intel}, {ADHOC_CPU_TYPE_ARM64, enc}}, false)) == EXE_CHECK_ENCRYPTED,
+            "exe_check: fat file with an encrypted arm64 slice");
+    }
+  }
+
+  check(exe_check_bytes(p, make_fat({{x86_64, intel}, {ADHOC_CPU_TYPE_ARM64, arm}}, false)) == EXE_CHECK_OK,
+        "exe_check: fat file with an arm64 slice");
+  check(exe_check_bytes(p, make_fat({{ADHOC_CPU_TYPE_ARM64, arm}}, true)) == EXE_CHECK_OK,
+        "exe_check: 64-bit fat header with an arm64 slice");
+  check(exe_check_bytes(p, make_fat({{x86_64, intel}}, false)) == EXE_CHECK_NO_ARM64,
+        "exe_check: fat file without arm64");
+  check(exe_check_bytes(p, make_fat({{ADHOC_CPU_TYPE_ARM64, arm}}, false, 0x7FFF0000u)) == EXE_CHECK_CUT_SHORT,
+        "exe_check: fat slice past the end of the file");
+  check(exe_check_bytes(p, make_fat({{ADHOC_CPU_TYPE_ARM64, intel}}, false)) == EXE_CHECK_NO_ARM64,
+        "exe_check: fat entry says arm64 but its slice is not");
 }
 
 int main() {
@@ -531,6 +627,7 @@ int main() {
     }
   }
 
+  test_exe_check(dir);
   rmdir(dir);
 
   if (failures) {

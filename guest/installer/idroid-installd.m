@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 #include "adhoc_sign.h"
+#include "exe_check.h"
 #import "install_transaction.h"
 #import "install_registration.h"
 
@@ -97,39 +98,49 @@ static void alert(NSString* title, NSString* message) {
                                   (__bridge CFStringRef)message, CFSTR("OK"));
 }
 
-// What is wrong with the app's executable, or nil: no 64-bit ARM code, or code the App
-// Store encrypted (LC_ENCRYPTION_INFO_64 with a cryptid).
-static NSString* executableProblem(NSString* path) {
-  NSData* d = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-  if (d.length < sizeof(struct mach_header_64)) return @"Its executable is missing.";
-  const uint8_t* base = (const uint8_t*)d.bytes;
-  NSMutableArray<NSNumber*>* slices = [NSMutableArray array];  // offsets of arm64 Mach-Os
-  uint32_t magic = *(const uint32_t*)base;
-  if (magic == FAT_CIGAM) {
-    uint32_t n = OSSwapBigToHostInt32(((const struct fat_header*)base)->nfat_arch);
-    const struct fat_arch* a = (const struct fat_arch*)(base + sizeof(struct fat_header));
-    for (uint32_t i = 0; i < n && (const uint8_t*)(a + i + 1) <= base + d.length; ++i)
-      if ((cpu_type_t)OSSwapBigToHostInt32(a[i].cputype) == CPU_TYPE_ARM64) [slices addObject:@(OSSwapBigToHostInt32(a[i].offset))];
-  } else if (magic == MH_MAGIC_64 && ((const struct mach_header_64*)base)->cputype == CPU_TYPE_ARM64) {
-    [slices addObject:@0];
-  }
-  if (!slices.count) return @"It has no 64-bit ARM code.";
-  for (NSNumber* o in slices) {
-    uint64_t at = o.unsignedLongLongValue;
-    if (at + sizeof(struct mach_header_64) > d.length) return @"Its executable is cut short.";
-    const struct mach_header_64* mh = (const struct mach_header_64*)(base + at);
-    uint64_t end = at + sizeof *mh + mh->sizeofcmds;
-    if (end > d.length) return @"Its executable is cut short.";
-    at += sizeof *mh;
-    for (uint32_t i = 0; i < mh->ncmds && at + sizeof(struct encryption_info_command_64) <= end; ++i) {
-      const struct load_command* lc = (const struct load_command*)(base + at);
-      if (lc->cmdsize < sizeof *lc) break;
-      if (lc->cmd == LC_ENCRYPTION_INFO_64 && ((const struct encryption_info_command_64*)lc)->cryptid)
-        return @"It is encrypted by the App Store. Only decrypted IPA files can be installed.";
-      at += lc->cmdsize;
-    }
+// A file in `dir` whose name is `name` but for letter case or Unicode normalization (a ZIP
+// tool's NFD against the Info.plist's NFC), or nil: what to name when the executable is missing.
+static NSString* similarName(NSString* dir, NSString* name) {
+  NSString* want = name.precomposedStringWithCanonicalMapping;
+  for (NSString* n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+    NSString* have = n.precomposedStringWithCanonicalMapping;
+    if ([have isEqualToString:want] || [have caseInsensitiveCompare:want] == NSOrderedSame) return n;
   }
   return nil;
+}
+
+// What is wrong with the app's executable `exe` in the bundle `app`, or nil: missing, not a
+// program, no 64-bit ARM code, or code the App Store encrypted (exe_check.h). The message says
+// which file and why, since "missing" alone leaves the person (and a bug report) guessing.
+static NSString* executableProblem(NSString* app, NSString* exe) {
+  NSString* path = [app stringByAppendingPathComponent:exe];
+  struct stat st;
+  if (stat(path.fileSystemRepresentation, &st) != 0) {
+    int why = errno;
+    if (why == ENOENT || why == ENOTDIR) {
+      NSString* near = similarName(app, exe);
+      return near ? [NSString stringWithFormat:@"Its executable is missing: Info.plist names “%@”, the app has “%@”.", exe, near]
+                  : [NSString stringWithFormat:@"Its executable is missing: the app has no file “%@”.", exe];
+    }
+    return [NSString stringWithFormat:@"Its executable “%@” cannot be read (%s).", exe, strerror(why)];
+  }
+  if (!S_ISREG(st.st_mode)) return [NSString stringWithFormat:@"Its executable “%@” is not a file.", exe];
+  int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return [NSString stringWithFormat:@"Its executable “%@” cannot be read (%s).", exe, strerror(errno)];
+  enum ExeCheckResult r = exe_check_fd(fd, (uint64_t)st.st_size);
+  int why = errno;
+  close(fd);
+  switch (r) {
+    case EXE_CHECK_OK: return nil;
+    case EXE_CHECK_TOO_SHORT:
+      return [NSString stringWithFormat:@"Its executable “%@” is only %lld bytes, which is not a program: the IPA file is damaged or incomplete.",
+                                        exe, (long long)st.st_size];
+    case EXE_CHECK_NO_ARM64: return @"It has no 64-bit ARM code.";
+    case EXE_CHECK_CUT_SHORT: return @"Its executable is cut short.";
+    case EXE_CHECK_ENCRYPTED: return @"It is encrypted by the App Store. Only decrypted IPA files can be installed.";
+    case EXE_CHECK_READ_ERROR: break;
+  }
+  return [NSString stringWithFormat:@"Its executable “%@” cannot be read (%s).", exe, strerror(why)];
 }
 
 static NSURL* container(NSString* cls, NSString* bundleID, NSError** err) {
@@ -302,7 +313,7 @@ static NSString* installEntry(NSString* entry, NSString** name, NSSet* blocked, 
   }
   id shown = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
   if ([shown isKindOfClass:NSString.class]) *name = shown;
-  NSString* problem = executableProblem([app stringByAppendingPathComponent:exe]);
+  NSString* problem = executableProblem(app, exe);
   if (problem) return problem;
   // What the Android side wrote is rw for its owner only: as an install leaves it.
   // dyld refuses unsigned Mach-O binaries even though ikernel accepts any signature, so
