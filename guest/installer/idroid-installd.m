@@ -16,7 +16,10 @@
 // as user apps. Apps encrypted by the App Store (FairPlay) are refused: nothing here can
 // decrypt them. Unsigned arm64 Mach-O binaries in the bundle are given an ad-hoc code
 // signature (LC_CODE_SIGNATURE), because dyld refuses unsigned code even though ikernel
-// accepts any signature.
+// accepts any signature. The main executables among them (the app's, its extensions') are
+// signed as a development signature would sign them, with a team and the entitlements
+// that make TEAM.BUNDLE_ID their keychain access group: securityd refuses keychain calls
+// from a client whose entitlements name no access group (errSecMissingEntitlement).
 //
 // It also tells the app when the Home Screen is up (SpringBoard has finished starting, its
 // Apple logo boot screen gone): it writes kHomeReady, which the app watches (HomeReady.java)
@@ -33,6 +36,7 @@
 #include <unistd.h>
 
 #include "adhoc_sign.h"
+#include "exe_check.h"
 #import "install_transaction.h"
 #import "install_registration.h"
 
@@ -94,39 +98,49 @@ static void alert(NSString* title, NSString* message) {
                                   (__bridge CFStringRef)message, CFSTR("OK"));
 }
 
-// What is wrong with the app's executable, or nil: no 64-bit ARM code, or code the App
-// Store encrypted (LC_ENCRYPTION_INFO_64 with a cryptid).
-static NSString* executableProblem(NSString* path) {
-  NSData* d = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-  if (d.length < sizeof(struct mach_header_64)) return @"Its executable is missing.";
-  const uint8_t* base = (const uint8_t*)d.bytes;
-  NSMutableArray<NSNumber*>* slices = [NSMutableArray array];  // offsets of arm64 Mach-Os
-  uint32_t magic = *(const uint32_t*)base;
-  if (magic == FAT_CIGAM) {
-    uint32_t n = OSSwapBigToHostInt32(((const struct fat_header*)base)->nfat_arch);
-    const struct fat_arch* a = (const struct fat_arch*)(base + sizeof(struct fat_header));
-    for (uint32_t i = 0; i < n && (const uint8_t*)(a + i + 1) <= base + d.length; ++i)
-      if ((cpu_type_t)OSSwapBigToHostInt32(a[i].cputype) == CPU_TYPE_ARM64) [slices addObject:@(OSSwapBigToHostInt32(a[i].offset))];
-  } else if (magic == MH_MAGIC_64 && ((const struct mach_header_64*)base)->cputype == CPU_TYPE_ARM64) {
-    [slices addObject:@0];
-  }
-  if (!slices.count) return @"It has no 64-bit ARM code.";
-  for (NSNumber* o in slices) {
-    uint64_t at = o.unsignedLongLongValue;
-    if (at + sizeof(struct mach_header_64) > d.length) return @"Its executable is cut short.";
-    const struct mach_header_64* mh = (const struct mach_header_64*)(base + at);
-    uint64_t end = at + sizeof *mh + mh->sizeofcmds;
-    if (end > d.length) return @"Its executable is cut short.";
-    at += sizeof *mh;
-    for (uint32_t i = 0; i < mh->ncmds && at + sizeof(struct encryption_info_command_64) <= end; ++i) {
-      const struct load_command* lc = (const struct load_command*)(base + at);
-      if (lc->cmdsize < sizeof *lc) break;
-      if (lc->cmd == LC_ENCRYPTION_INFO_64 && ((const struct encryption_info_command_64*)lc)->cryptid)
-        return @"It is encrypted by the App Store. Only decrypted IPA files can be installed.";
-      at += lc->cmdsize;
-    }
+// A file in `dir` whose name is `name` but for letter case or Unicode normalization (a ZIP
+// tool's NFD against the Info.plist's NFC), or nil: what to name when the executable is missing.
+static NSString* similarName(NSString* dir, NSString* name) {
+  NSString* want = name.precomposedStringWithCanonicalMapping;
+  for (NSString* n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+    NSString* have = n.precomposedStringWithCanonicalMapping;
+    if ([have isEqualToString:want] || [have caseInsensitiveCompare:want] == NSOrderedSame) return n;
   }
   return nil;
+}
+
+// What is wrong with the app's executable `exe` in the bundle `app`, or nil: missing, not a
+// program, no 64-bit ARM code, or code the App Store encrypted (exe_check.h). The message says
+// which file and why, since "missing" alone leaves the person (and a bug report) guessing.
+static NSString* executableProblem(NSString* app, NSString* exe) {
+  NSString* path = [app stringByAppendingPathComponent:exe];
+  struct stat st;
+  if (stat(path.fileSystemRepresentation, &st) != 0) {
+    int why = errno;
+    if (why == ENOENT || why == ENOTDIR) {
+      NSString* near = similarName(app, exe);
+      return near ? [NSString stringWithFormat:@"Its executable is missing: Info.plist names “%@”, the app has “%@”.", exe, near]
+                  : [NSString stringWithFormat:@"Its executable is missing: the app has no file “%@”.", exe];
+    }
+    return [NSString stringWithFormat:@"Its executable “%@” cannot be read (%s).", exe, strerror(why)];
+  }
+  if (!S_ISREG(st.st_mode)) return [NSString stringWithFormat:@"Its executable “%@” is not a file.", exe];
+  int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return [NSString stringWithFormat:@"Its executable “%@” cannot be read (%s).", exe, strerror(errno)];
+  enum ExeCheckResult r = exe_check_fd(fd, (uint64_t)st.st_size);
+  int why = errno;
+  close(fd);
+  switch (r) {
+    case EXE_CHECK_OK: return nil;
+    case EXE_CHECK_TOO_SHORT:
+      return [NSString stringWithFormat:@"Its executable “%@” is only %lld bytes, which is not a program: the IPA file is damaged or incomplete.",
+                                        exe, (long long)st.st_size];
+    case EXE_CHECK_NO_ARM64: return @"It has no 64-bit ARM code.";
+    case EXE_CHECK_CUT_SHORT: return @"Its executable is cut short.";
+    case EXE_CHECK_ENCRYPTED: return @"It is encrypted by the App Store. Only decrypted IPA files can be installed.";
+    case EXE_CHECK_READ_ERROR: break;
+  }
+  return [NSString stringWithFormat:@"Its executable “%@” cannot be read (%s).", exe, strerror(why)];
 }
 
 static NSURL* container(NSString* cls, NSString* bundleID, NSError** err) {
@@ -165,24 +179,49 @@ static BOOL completedInstall(NSString* entry) {
          !strncmp(buf, "failed\n", 7) || !strncmp(buf, "restored\n", 9);
 }
 
-// The signing identifier for a Mach-O at `path`: its parent bundle's CFBundleIdentifier if
-// an Info.plist sits beside it (cached per directory), otherwise the file's own name.
-static NSString* signingIdentifier(NSString* path, NSMutableDictionary<NSString*, id>* cache) {
-  NSString* dir = path.stringByDeletingLastPathComponent;
+// The team of the apps signed here, the prefix of their application identifiers and keychain
+// access groups. Fixed, so that an app keeps its keychain items across updates.
+static const char kSideloadTeam[] = "IDROIDAPPS";
+
+// The Info.plist of the bundle directory `dir` if it has one with a CFBundleIdentifier
+// (cached per directory), else nil.
+static NSDictionary* bundleInfo(NSString* dir, NSMutableDictionary<NSString*, id>* cache) {
   id cached = cache[dir];
-  if (cached) return [cached isKindOfClass:NSString.class] ? (NSString*)cached : path.lastPathComponent;
+  if (cached) return [cached isKindOfClass:NSDictionary.class] ? (NSDictionary*)cached : nil;
   NSData* data = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"Info.plist"]];
   NSDictionary* info = data ? [NSPropertyListSerialization propertyListWithData:data
                                                                         options:NSPropertyListImmutable
                                                                          format:NULL
                                                                           error:nil] : nil;
   id bid = [info isKindOfClass:NSDictionary.class] ? info[@"CFBundleIdentifier"] : nil;
-  if ([bid isKindOfClass:NSString.class] && ((NSString*)bid).length > 0) {
-    cache[dir] = bid;
-    return (NSString*)bid;
-  }
-  cache[dir] = NSNull.null;
-  return path.lastPathComponent;
+  BOOL ok = [bid isKindOfClass:NSString.class] && ((NSString*)bid).length > 0;
+  cache[dir] = ok ? info : NSNull.null;
+  return ok ? info : nil;
+}
+
+// Ad-hoc signs the Mach-O at `path` if it is unsigned. Its signing identifier is its parent
+// bundle's CFBundleIdentifier if an Info.plist sits beside it, otherwise its own name. The
+// main executable of an app or app extension bundle also gets the team and entitlements.
+static enum AdhocSignResult signBinary(NSString* path, NSMutableDictionary<NSString*, id>* cache) {
+  NSString* dir = path.stringByDeletingLastPathComponent;
+  NSDictionary* info = bundleInfo(dir, cache);
+  NSString* ident = info ? info[@"CFBundleIdentifier"] : path.lastPathComponent;
+  id exe = info[@"CFBundleExecutable"];
+  BOOL main = [exe isKindOfClass:NSString.class] && [exe isEqualToString:path.lastPathComponent] &&
+              ([dir.pathExtension isEqualToString:@"app"] || [dir.pathExtension isEqualToString:@"appex"]);
+  struct AdhocSignInfo sign = {ident.UTF8String, kSideloadTeam, NULL, 0, NULL, 0};
+  uint8_t *xml = NULL, *der = NULL;
+  if (main && !adhoc_app_entitlements(kSideloadTeam, ident.UTF8String, &xml, &sign.ents_xml_len, &der,
+                                      &sign.ents_der_len))
+    return ADHOC_SIGN_ERROR;
+  sign.ents_xml = xml;
+  sign.ents_der = der;
+  enum AdhocSignResult result = adhoc_sign_file_info(path.fileSystemRepresentation, &sign);
+  free(xml);
+  free(der);
+  if (main && result == ADHOC_SIGN_SIGNED)
+    NSLog(@"%@: signed with the keychain access group %s.%@", path.lastPathComponent, kSideloadTeam, ident);
+  return result;
 }
 
 static RegisterBundle const rebuildRegistration = ^BOOL(NSString* ident, NSString* path, BOOL required, NSDictionary* info) {
@@ -274,24 +313,22 @@ static NSString* installEntry(NSString* entry, NSString** name, NSSet* blocked, 
   }
   id shown = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
   if ([shown isKindOfClass:NSString.class]) *name = shown;
-  NSString* problem = executableProblem([app stringByAppendingPathComponent:exe]);
+  NSString* problem = executableProblem(app, exe);
   if (problem) return problem;
   // What the Android side wrote is rw for its owner only: as an install leaves it.
   // dyld refuses unsigned Mach-O binaries even though ikernel accepts any signature, so
   // unsigned arm64 binaries (e.g. --no-codesign builds) get an ad-hoc signature here.
   chmod(app.fileSystemRepresentation, 0755);
   NSArray<NSString*>* entries = [[fm enumeratorAtPath:app] allObjects];
-  NSMutableDictionary<NSString*, id>* idCache = [NSMutableDictionary dictionary];
-  idCache[app] = bundleID;
+  NSMutableDictionary<NSString*, id>* infoCache = [NSMutableDictionary dictionary];
+  infoCache[app] = info;
   unsigned signedCount = 0;
   NSString* signError = nil;
   for (NSString* rel in entries) {
     @autoreleasepool {
       NSString* full = [app stringByAppendingPathComponent:rel];
-      const char* cpath = full.fileSystemRepresentation;
-      chmod(cpath, 0755);
-      NSString* ident = signingIdentifier(full, idCache);
-      enum AdhocSignResult sr = adhoc_sign_file(cpath, ident.UTF8String);
+      chmod(full.fileSystemRepresentation, 0755);
+      enum AdhocSignResult sr = signBinary(full, infoCache);
       if (sr == ADHOC_SIGN_SIGNED) {
         ++signedCount;
       } else if (sr == ADHOC_SIGN_ERROR) {

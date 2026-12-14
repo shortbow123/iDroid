@@ -2,8 +2,10 @@
 
 // Host test of Mach-O ad-hoc signing (guest/installer/adhoc_sign.h): verifies SHA-256
 // test vectors, signing of unsigned thin and fat arm64 Mach-O binaries, idempotency on
-// already-signed binaries, safe skipping of non-Mach-O files and symlinks, and atomic
-// temp-file safety without colliding with existing bundle entries.
+// already-signed binaries, safe skipping of non-Mach-O files and symlinks, atomic
+// temp-file safety without colliding with existing bundle entries, and an app's main
+// executable signed with a team and entitlements (XML and DER, in their special slots).
+// Also the installer's check of an app's executable (guest/installer/exe_check.h).
 //   scripts/test-host.sh
 #include <dirent.h>
 #include <fcntl.h>
@@ -17,6 +19,7 @@
 #include <vector>
 
 #include "../../guest/installer/adhoc_sign.h"
+#include "../../guest/installer/exe_check.h"
 
 static int failures;
 
@@ -228,6 +231,100 @@ static bool verify_signed_slice(const uint8_t* d, size_t len, const char* want_i
   return true;
 }
 
+static void put_be32(std::vector<uint8_t>& b, size_t at, uint32_t v) {
+  b[at] = (uint8_t)(v >> 24); b[at + 1] = (uint8_t)(v >> 16); b[at + 2] = (uint8_t)(v >> 8); b[at + 3] = (uint8_t)v;
+}
+
+// A fat file of `slices` (cputype, Mach-O), each at a 16 KiB boundary; 64-bit fat header if fat64.
+static std::vector<uint8_t> make_fat(const std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& slices,
+                                     bool fat64, uint64_t bad_offset = 0) {
+  std::vector<uint8_t> b(0x4000, 0);
+  put_be32(b, 0, fat64 ? EXE_CHECK_FAT_MAGIC_64 : EXE_CHECK_FAT_MAGIC);
+  put_be32(b, 4, (uint32_t)slices.size());
+  size_t each = fat64 ? 32 : 20;
+  for (size_t i = 0; i < slices.size(); ++i) {
+    uint64_t off = b.size();
+    size_t a = 8 + i * each;
+    put_be32(b, a, slices[i].first);
+    if (fat64) {
+      uint64_t o = bad_offset ? bad_offset : off;
+      put_be32(b, a + 8, (uint32_t)(o >> 32)); put_be32(b, a + 12, (uint32_t)o);
+      put_be32(b, a + 16, 0); put_be32(b, a + 20, (uint32_t)slices[i].second.size());
+      put_be32(b, a + 24, 14);
+    } else {
+      put_be32(b, a + 8, bad_offset ? (uint32_t)bad_offset : (uint32_t)off);
+      put_be32(b, a + 12, (uint32_t)slices[i].second.size());
+      put_be32(b, a + 16, 14);
+    }
+    b.insert(b.end(), slices[i].second.begin(), slices[i].second.end());
+    b.resize(adhoc_align_up(b.size(), 0x4000), 0);
+  }
+  return b;
+}
+
+static enum ExeCheckResult exe_check_bytes(const std::string& path, const std::vector<uint8_t>& bytes) {
+  if (!write_file(path, bytes.data(), bytes.size())) return EXE_CHECK_READ_ERROR;
+  int fd = open(path.c_str(), O_RDONLY);
+  if (fd < 0) return EXE_CHECK_READ_ERROR;
+  enum ExeCheckResult r = exe_check_fd(fd, bytes.size());
+  close(fd);
+  unlink(path.c_str());
+  return r;
+}
+
+static void test_exe_check(const std::string& dir) {
+  const std::string p = dir + "/Exe";
+  const uint32_t x86_64 = 0x01000007u;
+  std::vector<uint8_t> arm = make_macho(ADHOC_CPU_TYPE_ARM64, ADHOC_MH_EXECUTE, 0x8000, 0x1000);
+  std::vector<uint8_t> intel = make_macho(x86_64, ADHOC_MH_EXECUTE, 0x8000, 0x1000);
+  check(exe_check_bytes(p, arm) == EXE_CHECK_OK, "exe_check: thin arm64 executable");
+  check(exe_check_bytes(p, intel) == EXE_CHECK_NO_ARM64, "exe_check: thin x86_64 has no arm64 code");
+  const char link[] = "../Real.app/Real";  // what a ZIP link entry becomes when unpacked as a file
+  check(exe_check_bytes(p, std::vector<uint8_t>(link, link + sizeof link - 1)) == EXE_CHECK_TOO_SHORT,
+        "exe_check: a link's text is too short to be a program");
+  check(exe_check_bytes(p, {}) == EXE_CHECK_TOO_SHORT, "exe_check: an empty file");
+  std::vector<uint8_t> zip(4096, 0x41);
+  zip[0] = 'P'; zip[1] = 'K'; zip[2] = 3; zip[3] = 4;
+  check(exe_check_bytes(p, zip) == EXE_CHECK_NO_ARM64, "exe_check: not a Mach-O");
+
+  std::vector<uint8_t> cut(arm.begin(), arm.begin() + 100);
+  check(exe_check_bytes(p, cut) == EXE_CHECK_CUT_SHORT, "exe_check: load commands past the end");
+  std::vector<uint8_t> huge = arm;
+  adhoc_put_le32(&huge[20], 0xFFFFFFF0u);
+  check(exe_check_bytes(p, huge) == EXE_CHECK_CUT_SHORT, "exe_check: an absurd sizeofcmds");
+
+  // LC_ENCRYPTION_INFO_64 appended to the commands (there is room before __TEXT's code).
+  for (uint32_t cryptid : {1u, 0u}) {
+    std::vector<uint8_t> enc = arm;
+    uint32_t ncmds = adhoc_le32(&enc[16]), size = adhoc_le32(&enc[20]);
+    size_t at = 32 + size;
+    adhoc_put_le32(&enc[at], EXE_CHECK_LC_ENCRYPTION_INFO_64);
+    adhoc_put_le32(&enc[at + 4], 24);
+    adhoc_put_le32(&enc[at + 8], 0x4000);
+    adhoc_put_le32(&enc[at + 12], 0x4000);
+    adhoc_put_le32(&enc[at + 16], cryptid);
+    adhoc_put_le32(&enc[16], ncmds + 1);
+    adhoc_put_le32(&enc[20], size + 24);
+    check(exe_check_bytes(p, enc) == (cryptid ? EXE_CHECK_ENCRYPTED : EXE_CHECK_OK),
+          cryptid ? "exe_check: App Store encrypted (cryptid 1)" : "exe_check: cryptid 0 is not encrypted");
+    if (cryptid) {
+      check(exe_check_bytes(p, make_fat({{x86_64, intel}, {ADHOC_CPU_TYPE_ARM64, enc}}, false)) == EXE_CHECK_ENCRYPTED,
+            "exe_check: fat file with an encrypted arm64 slice");
+    }
+  }
+
+  check(exe_check_bytes(p, make_fat({{x86_64, intel}, {ADHOC_CPU_TYPE_ARM64, arm}}, false)) == EXE_CHECK_OK,
+        "exe_check: fat file with an arm64 slice");
+  check(exe_check_bytes(p, make_fat({{ADHOC_CPU_TYPE_ARM64, arm}}, true)) == EXE_CHECK_OK,
+        "exe_check: 64-bit fat header with an arm64 slice");
+  check(exe_check_bytes(p, make_fat({{x86_64, intel}}, false)) == EXE_CHECK_NO_ARM64,
+        "exe_check: fat file without arm64");
+  check(exe_check_bytes(p, make_fat({{ADHOC_CPU_TYPE_ARM64, arm}}, false, 0x7FFF0000u)) == EXE_CHECK_CUT_SHORT,
+        "exe_check: fat slice past the end of the file");
+  check(exe_check_bytes(p, make_fat({{ADHOC_CPU_TYPE_ARM64, intel}}, false)) == EXE_CHECK_NO_ARM64,
+        "exe_check: fat entry says arm64 but its slice is not");
+}
+
 int main() {
   // 1. SHA-256 NIST test vectors
   {
@@ -267,6 +364,87 @@ int main() {
           "idempotent re-sign skips already-signed MH_EXECUTE");
     std::vector<uint8_t> after;
     check(read_file(p, &after) && after == signed_bytes, "re-sign left bytes untouched");
+    unlink(p.c_str());
+  }
+
+  // 2b. An app's entitlements, and a main executable signed with them and a team
+  {
+    uint8_t *xml = nullptr, *der = nullptr;
+    size_t xml_len = 0, der_len = 0;
+    check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", &xml, &xml_len, &der, &der_len),
+          "build app entitlements");
+    // What macOS codesign(1) writes as the DER entitlements for the same plist.
+    check(to_hex(der, der_len) ==
+              "7081a7020101b081a130340c166170706c69636174696f6e2d6964656e7469666965720c1a4944524f4944"
+              "415050532e636f6d2e6578616d706c652e61707030310c23636f6d2e6170706c652e646576656c6f706572"
+              "2e7465616d2d6964656e7469666965720c0a4944524f49444150505330360c166b6579636861696e2d6163"
+              "636573732d67726f757073301c0c1a4944524f4944415050532e636f6d2e6578616d706c652e617070",
+          "DER entitlements match codesign's");
+    std::string x(reinterpret_cast<const char*>(xml), xml_len);
+    check(x.find("<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>IDROIDAPPS.com.example.app</string>") !=
+                  std::string::npos &&
+              x.find("<key>application-identifier</key>\n\t<string>IDROIDAPPS.com.example.app</string>") !=
+                  std::string::npos,
+          "XML entitlements name the access group and application identifier");
+    uint8_t *x2 = nullptr, *d2 = nullptr;
+    size_t x2_len = 0, d2_len = 0;
+    check(adhoc_app_entitlements("T", "a<b&c", &x2, &x2_len, &d2, &d2_len) &&
+              std::string(reinterpret_cast<const char*>(x2), x2_len).find("T.a&lt;b&amp;c") != std::string::npos,
+          "XML entitlements escape markup");
+    free(x2);
+    free(d2);
+
+    std::string p = std::string(dir) + "/Entitled";
+    auto raw = make_macho(ADHOC_CPU_TYPE_ARM64, ADHOC_MH_EXECUTE, 0x8000, 0x124);
+    check(write_file(p, raw.data(), raw.size()), "write entitled MH_EXECUTE");
+    struct AdhocSignInfo info = {"com.example.app", "IDROIDAPPS", xml, xml_len, der, der_len};
+    check(adhoc_sign_file_info(p.c_str(), &info) == ADHOC_SIGN_SIGNED, "sign MH_EXECUTE with entitlements");
+    std::vector<uint8_t> b;
+    check(read_file(p, &b), "read entitled MH_EXECUTE");
+    // LC_CODE_SIGNATURE is the last load command added.
+    uint32_t sizeofcmds = adhoc_le32(&b[20]);
+    const uint8_t* lc = &b[32 + sizeofcmds - 16];
+    bool ok = adhoc_le32(lc) == ADHOC_LC_CODE_SIGNATURE;
+    uint32_t cs_off = adhoc_le32(lc + 8), cs_size = adhoc_le32(lc + 12);
+    ok = ok && (uint64_t)cs_off + cs_size == b.size();
+    const uint8_t* sb = ok ? &b[cs_off] : nullptr;
+    ok = ok && adhoc_be32(sb) == ADHOC_CSMAGIC_EMBEDDED_SIGNATURE && adhoc_be32(sb + 8) == 4;
+    static const uint32_t kTypes[4] = {0, 2, 5, 7};
+    static const uint32_t kMagics[4] = {ADHOC_CSMAGIC_CODEDIRECTORY, ADHOC_CSMAGIC_REQUIREMENTS,
+                                        ADHOC_CSMAGIC_EMBEDDED_ENTITLEMENTS,
+                                        ADHOC_CSMAGIC_EMBEDDED_DER_ENTITLEMENTS};
+    const uint8_t* blobs[4] = {};
+    for (int i = 0; ok && i < 4; ++i) {
+      ok = adhoc_be32(sb + 12 + i * 8) == kTypes[i];
+      blobs[i] = sb + adhoc_be32(sb + 16 + i * 8);
+      ok = ok && adhoc_be32(blobs[i]) == kMagics[i];
+    }
+    check(ok, "superblob holds CodeDirectory, requirements, XML and DER entitlements");
+    if (ok) {
+      const uint8_t* cd = blobs[0];
+      uint32_t hash_off = adhoc_be32(cd + 16), n_spec = adhoc_be32(cd + 24), team_off = adhoc_be32(cd + 48);
+      check(n_spec == 7, "CodeDirectory has 7 special slots");
+      check(team_off && strcmp(reinterpret_cast<const char*>(cd + team_off), "IDROIDAPPS") == 0,
+            "CodeDirectory names the team");
+      check(strcmp(reinterpret_cast<const char*>(cd + adhoc_be32(cd + 20)), "com.example.app") == 0,
+            "CodeDirectory keeps the identifier");
+      check(adhoc_be32(blobs[2] + 4) == 8 + xml_len && memcmp(blobs[2] + 8, xml, xml_len) == 0 &&
+                adhoc_be32(blobs[3] + 4) == 8 + der_len && memcmp(blobs[3] + 8, der, der_len) == 0,
+            "entitlement blobs carry the payloads");
+      bool slots = true;
+      for (uint32_t slot = 1; slot <= 7; ++slot) {
+        uint8_t want[32] = {};
+        int i = slot == 2 ? 1 : slot == 5 ? 2 : slot == 7 ? 3 : -1;
+        if (i > 0) adhoc_sha256(blobs[i], adhoc_be32(blobs[i] + 4), want);
+        slots = slots && memcmp(cd + hash_off - slot * 32, want, 32) == 0;
+      }
+      check(slots, "special slots hash the blobs present, zero otherwise");
+      uint8_t first[32];
+      adhoc_sha256(b.data(), 16384, first);
+      check(memcmp(cd + hash_off, first, 32) == 0, "code slot 0 follows the special slots");
+    }
+    free(xml);
+    free(der);
     unlink(p.c_str());
   }
 
@@ -449,6 +627,7 @@ int main() {
     }
   }
 
+  test_exe_check(dir);
   rmdir(dir);
 
   if (failures) {
