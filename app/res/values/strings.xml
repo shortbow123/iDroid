@@ -234,4 +234,7 @@
     <string name="exit_launch">Kernel launch failed</string>
     <string name="exit_status">Guest exited after %1$d s (status %2$d)\nLast log category (may be unrelated) — %3$s</string>
     <string-array name="exit_categories"><item>unknown</item><item>guest breakpoint</item><item>panic</item><item>abort</item><item>exit</item></string-array>
+    <string name="settings_wifi">Wi-Fi in iOS</string>
+    <string name="settings_wifi_on">iOS shows Android\'s Wi-Fi connection in Settings and Control Center</string>
+    <string name="settings_wifi_off">iOS shows Wi-Fi as off, though the internet still works</string>
 </resources>

@@ -98,6 +98,7 @@ public final class MainActivity extends Activity {
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
         Kernel.endListener = end;
         TorchLink.start(this);    // the phone's camera LED, for the iOS running here
+        WifiLink.start(this);     // the phone's Wi-Fi, for iOS's Wi-Fi status, where the settings say so
         Wallpaper.start(this);    // Android's wallpaper as iOS's, where the settings say so
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen, under the system bars and around a camera cutout, as the

@@ -35,6 +35,7 @@
 #include "signals.h"
 #include "shm.h"
 #include "vm.h"
+#include "wifi.h"
 
 namespace idroid::iokit {
 
@@ -597,7 +598,30 @@ void add_network_stack() {
     // IOService parents: interface (IOEthernetInterface "en0") -> controller
     // (IOEthernetController) -> bus. Keep the bus named "ethernet" rather than "wlan"
     // so launchd does not spawn wifid (which hangs clients when no Wi-Fi hardware exists).
+    // With Android's Wi-Fi bridged (wifi.h) en0 is an 802.11 interface on a "wlan" bus,
+    // with the device tree's wlan node launchd starts wifid for, and wifid's Apple80211
+    // ioctls are answered from Android's Wi-Fi (tiann/iDroid PR #235).
     static constexpr uint8_t kEn0Mac[6] = {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x01};
+    const bool wlan = wifi::enabled();
+    if (wlan && g_dt_root >= 0) {
+      Node dt;
+      dt.name = "wlan";
+      dt.cls = "IOPlatformDevice";
+      dt.chain = {"IOPlatformDevice", "IOService", "IORegistryEntry", "OSObject"};
+      dt.id = ++top;
+      dt.planes = 2;
+      dt.props.t = Value::kDict;
+      Value name;
+      name.t = Value::kData;
+      name.s.assign("wlan\0", 5);
+      Value type;
+      type.t = Value::kData;
+      type.s.assign("network\0", 8);
+      dt.props.dict = {{"name", name}, {"compatible", name}, {"device_type", type}};
+      dt.parent = g_dt_root;
+      g_nodes[g_dt_root].children.push_back(static_cast<int>(g_nodes.size()));
+      g_nodes.push_back(std::move(dt));
+    }
     int bus_idx = static_cast<int>(g_nodes.size());
     Node bus;
     bus.name = "idroid-net";
@@ -606,19 +630,20 @@ void add_network_stack() {
     bus.id = ++top;
     bus.planes = 1;
     bus.props.t = Value::kDict;
-    bus.props.dict = {{"name", str("ethernet")}};
+    bus.props.dict = {{"name", str(wlan ? "wlan" : "ethernet")}};
     bus.parent = platform;
     g_nodes[platform].children.push_back(bus_idx);
     g_nodes.push_back(std::move(bus));
 
     int ctl_idx = static_cast<int>(g_nodes.size());
     Node ctl;
-    ctl.name = ctl.cls = "IOEthernetController";
+    ctl.name = ctl.cls = wlan ? "IO80211Controller" : "IOEthernetController";
     ctl.chain = {"IOEthernetController", "IONetworkController", "IOService", "IORegistryEntry", "OSObject"};
+    if (wlan) ctl.chain.insert(ctl.chain.begin(), "IO80211Controller");
     ctl.id = ++top;
     ctl.planes = 1;
     ctl.props.t = Value::kDict;
-    ctl.props.dict = {{"IOClass", str("IOEthernetController")},
+    ctl.props.dict = {{"IOClass", str(ctl.cls.c_str())},
                       {"IOProviderClass", str("IOService")},
                       {"IOMACAddress", bytes(kEn0Mac, sizeof kEn0Mac)},
                       {"IOBuiltin", flag(true)}};
@@ -629,13 +654,14 @@ void add_network_stack() {
     int if_idx = static_cast<int>(g_nodes.size());
     Node iface;
     iface.name = "en0";
-    iface.cls = "IOEthernetInterface";
+    iface.cls = wlan ? "IO80211Interface" : "IOEthernetInterface";
     iface.chain = {"IOEthernetInterface", "IONetworkInterface", "IOService", "IORegistryEntry", "OSObject"};
+    if (wlan) iface.chain.insert(iface.chain.begin(), "IO80211Interface");
     iface.id = ++top;
     iface.planes = 1;
     iface.props.t = Value::kDict;
-    iface.props.dict = {{"IOClass", str("IOEthernetInterface")},
-                        {"IOProviderClass", str("IOEthernetController")},
+    iface.props.dict = {{"IOClass", str(iface.cls.c_str())},
+                        {"IOProviderClass", str(wlan ? "IO80211Controller" : "IOEthernetController")},
                         {"BSD Name", str("en0")},
                         {"IOInterfaceNamePrefix", str("en")},
                         {"IOInterfaceUnit", num(0)},
@@ -643,6 +669,7 @@ void add_network_stack() {
                         {"IOBuiltin", flag(true)},
                         {"IOPrimaryInterface", flag(true)},
                         {"IOMACAddress", bytes(kEn0Mac, sizeof kEn0Mac)}};
+    if (wlan) iface.props.dict.emplace_back("IO80211InterfaceRole", str("Infrastructure"));
     iface.parent = ctl_idx;
     g_nodes[ctl_idx].children.push_back(if_idx);
     g_nodes.push_back(std::move(iface));

@@ -27,6 +27,7 @@
 #include "../../kernel/shm.h"
 #include "../../kernel/signals.h"
 #include "../../kernel/torch.h"
+#include "../../kernel/wifi.h"
 
 namespace idroid {
 void logf(const char* fmt, ...) {
@@ -51,6 +52,9 @@ namespace battery {
 void report(const Report&) {}
 bool admit(Report*) { return true; }  // hostlink's battery reader asks; this test reads no battery
 }  // namespace battery
+namespace wifi {
+void report(const Report&) {}  // hostlink's Wi-Fi reader, which this test does not start
+}  // namespace wifi
 }  // namespace idroid
 
 using namespace idroid;

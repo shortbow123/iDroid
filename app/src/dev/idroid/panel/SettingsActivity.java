@@ -240,6 +240,20 @@ public final class SettingsActivity extends Activity {
             row(guest, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
         }
         if (current == Device.PHONE && Kernel.hasFirmware(this) && Wallpaper.supported(this)) wallpaper();
+        if (current == Device.PHONE) {
+            // Android's Wi-Fi in iOS's Settings and Control Center: off by default, as it starts
+            // iOS's Wi-Fi service, which is still new here. Takes effect at the next boot.
+            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            boolean on = prefs.getBoolean(WifiLink.PREF, false);
+            LinearLayout wifi = group(null);
+            ui.switchRow(wifi, getString(R.string.settings_wifi),
+                    getString(on ? R.string.settings_wifi_on : R.string.settings_wifi_off), on,
+                    (button, checked) -> {
+                        prefs.edit().putBoolean(WifiLink.PREF, checked).apply();
+                        button.post(this::render);  // (not inside the switch's own callback)
+                    });
+            ui.footer(wifi, getString(R.string.display_next_boot));
+        }
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());

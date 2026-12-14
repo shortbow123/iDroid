@@ -20,6 +20,7 @@
 #include "path.h"
 #include "proc.h"
 #include "trap.h"
+#include "wifi.h"
 
 namespace idroid::trap {
 namespace {
@@ -479,8 +480,8 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
     case 0xc020698au: return answer(lo || net_if_info().addr ? 100 : -2);  // SIOCGIFLINKQUALITYMETRIC
     case 0xc02069d9u: return answer(uint64_t{1});  // SIOCGIFGENERATIONID
     case 0xc02069a0u: return answer(uint32_t{0});  // SIOCGIFEXPENSIVE
-    case 0xc020699fu: {  // SIOCGIFTYPE: IFT, family, subfamily (ANY)
-      uint32_t kind[] = {lo ? 24u : 6u, lo ? 1u : 2u, 0};
+    case 0xc020699fu: {  // SIOCGIFTYPE: IFT, family, subfamily (ANY, or WIFI when bridged)
+      uint32_t kind[] = {lo ? 24u : 6u, lo ? 1u : 2u, !lo && wifi::enabled() ? 3u : 0u};
       return answer(kind);
     }
     // The functional classification is the one Network.framework already gets
@@ -495,7 +496,9 @@ bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out) {
         *out = Sys::fail(d::EFAULT_);
         return true;
       }
-      constexpr int32_t media = 0x20;  // IFM_ETHER | IFM_AUTO
+      // IFM_ETHER | IFM_AUTO, or IFM_IEEE80211 | IFM_AUTO with Android's Wi-Fi bridged.
+      // Either way the link is active while Android has a connection, Wi-Fi or not.
+      const int32_t media = wifi::enabled() ? 0x80 : 0x20;
       if (count > 0 && list && !copy_out(list, &media, sizeof media)) {
         *out = Sys::fail(d::EFAULT_);
         return true;
