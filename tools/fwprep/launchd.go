@@ -523,6 +523,7 @@ func pruneLaunchdDocFor(doc map[string]any, watch bool) {
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const wallpaperJobKey = "/System/Library/LaunchDaemons/dev.idroid.wallpaperd.plist"
+const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
 func installerJob() map[string]any {
@@ -550,6 +551,19 @@ func wallpaperJob() map[string]any {
 }
 
 const wallpaperImage = "private/var/mobile/Media/iDroidWallpaper/image.jpg"
+
+// The location daemon (guest/location) hands the host's fixes to locationd. Started again
+// unless it ended by itself (an iOS without the interface it uses).
+func locationJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.location",
+		"ProgramArguments": []any{"/usr/libexec/idroid-location"},
+		"UserName":         "root",
+		"RunAtLoad":        true,
+		"KeepAlive":        map[string]any{"SuccessfulExit": false},
+		"ProcessType":      "Background",
+	}
+}
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
 // missing or differ (`fwprep data`, and `fwprep job`, which the app runs before each boot).
@@ -589,7 +603,7 @@ func ensureOwnJobs(root string) error {
 
 // ownJobs puts iDroid's jobs into a cache's LaunchDaemons: the installer always, the DNS
 // stand-in where its binary is (and mDNSResponder then gives up its service), and the
-// wallpaper daemon where its binary is. The Photos poster extension, which PosterBoard has
+// wallpaper and location daemons where their binaries are. The Photos poster extension, which PosterBoard has
 // draw the wallpaper daemon's image, is no longer pruned (launchdDisabledAppExtensions), so
 // nothing has to come back for it. Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
@@ -627,6 +641,16 @@ func ownJobs(root string, lds map[string]any) bool {
 		lds[wallpaperJobKey] = job
 	} else if os.IsNotExist(err) && lds[wallpaperJobKey] != nil {
 		delete(lds, wallpaperJobKey)
+		changed = true
+	}
+	// The location daemon, where the app has put it there.
+	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
+	if err == nil {
+		job := locationJob()
+		changed = changed || !reflect.DeepEqual(lds[locationJobKey], job)
+		lds[locationJobKey] = job
+	} else if os.IsNotExist(err) && lds[locationJobKey] != nil {
+		delete(lds, locationJobKey)
 		changed = true
 	}
 	return changed

@@ -6,6 +6,8 @@
 // 2. Simultaneous owner pidfd death + new ON command wake in TorchSession::handle_poll.
 // 3. Inherited writable /dev/idroid-torch descriptors across fork() and dup().
 // 4. O_WRONLY packet-mode (O_DIRECT) framing preserved with O_NONBLOCK.
+// 5. Location fixes kept by kernel/sensors.cpp (hostlink's 'IDLC' records): invalid ones
+//    dropped, a clearing record forgets the fix.
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
@@ -24,6 +26,7 @@
 
 #include "../../kernel/battery.h"
 #include "../../kernel/hostlink.h"
+#include "../../kernel/sensors.h"
 #include "../../kernel/shm.h"
 #include "../../kernel/signals.h"
 #include "../../kernel/torch.h"
@@ -379,9 +382,46 @@ static void test_wronly_packet_mode() {
   check(wait_desired(torch::kRequestRelease, 0, 0.0f), "O_WRONLY close released ON");
 }
 
+static void test_location_fixes() {
+  sensors::Fix f{};
+  uint32_t gen = 99;
+  int64_t age = 0;
+  check(!sensors::location(&f, &gen, &age) && gen == 0, "location: none before the first fix");
+  sensors::Fix bad{};
+  bad.latitude = 91;
+  bad.longitude = 0;
+  bad.horizontal_accuracy = 10;
+  sensors::report_location(bad);
+  bad.latitude = 10;
+  bad.horizontal_accuracy = 0;
+  sensors::report_location(bad);
+  check(!sensors::location(&f, &gen, &age) && gen == 0, "location: invalid fixes dropped");
+  sensors::Fix clear{};
+  clear.latitude = clear.longitude = NAN;
+  clear.horizontal_accuracy = -1;
+  sensors::report_location(clear);
+  check(!sensors::location(&f, &gen, &age) && gen == 0, "location: clearing nothing changes nothing");
+  sensors::Fix good{};
+  good.latitude = 48.8584;
+  good.longitude = 2.2945;
+  good.altitude = NAN;
+  good.horizontal_accuracy = 12;
+  good.vertical_accuracy = good.speed = good.course = -1;
+  sensors::report_location(good);
+  check(sensors::location(&f, &gen, &age) && gen == 1 && f.latitude == good.latitude && f.longitude == good.longitude &&
+            f.horizontal_accuracy == 12 && age >= 0,
+        "location: a valid fix is kept");
+  sensors::report_location(clear);
+  check(!sensors::location(&f, &gen, &age) && gen == 2, "location: a clearing record forgets the fix");
+  sensors::report_location(good);
+  check(sensors::location(&f, &gen, &age) && gen == 3, "location: a fix after clearing is kept again");
+}
+
 int main() {
   shm::init();
   torch::init();
+  sensors::init();
+  test_location_fixes();
   test_status_capability_across_disconnect();
   test_simultaneous_owner_exit_and_new_on();
   test_inherited_descriptor_writes();

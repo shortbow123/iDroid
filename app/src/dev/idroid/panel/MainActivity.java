@@ -496,6 +496,7 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(ringerMode, ringer);
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
+        if (Device.current(this).ios()) LocationLink.start(this);  // where the settings' Location switch is on
     }
 
     /**
@@ -592,6 +593,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        LocationLink.stop(this);
         if (camera != null) { camera.close(); camera = null; }
         if (haptics != null) { haptics.close(); haptics = null; }
         volumeHandler.removeCallbacks(volumePoll);
