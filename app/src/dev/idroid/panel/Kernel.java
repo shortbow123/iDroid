@@ -81,8 +81,9 @@ final class Kernel {
         if (device == Device.PHONE) {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             try {
-                display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390),
-                        prefs.getInt(PhoneDisplay.SCALE, 3)).effective(extra);
+                int[] screen = Device.phoneScreen(c);
+                display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390), prefs.getInt(PhoneDisplay.SCALE, 3),
+                        prefs.getInt(PhoneDisplay.SHAPE, PhoneDisplay.SHAPE_IPHONE), screen[0], screen[1]).effective(extra);
             } catch (IllegalArgumentException e) {
                 return launchFailed(c, boot, "Invalid phone display option", e);
             }
