@@ -517,6 +517,83 @@ func TestSharingdServesTheShareSheet(t *testing.T) {
 	}
 }
 
+// The App Store's daemons stay in the cache, started on demand, and an old root that has them
+// disabled gets them back (issue #804: the store's lookups failed with "No such process").
+func TestAppStoreDaemonsStartOnDemand(t *testing.T) {
+	store := []string{
+		"com.apple.amsaccountsd",
+		"com.apple.appstored",
+		"com.apple.itunesstored",
+		"com.apple.jetpackassetd",
+	}
+	off := map[string]bool{}
+	for _, l := range launchdDisabledLabels {
+		off[l] = true
+	}
+	lds := map[string]any{}
+	for _, l := range store {
+		if off[l] {
+			t.Errorf("%s is in launchdDisabledLabels", l)
+		}
+		lds["/System/Library/LaunchDaemons/"+l+".plist"] = map[string]any{
+			"Label":        l,
+			"MachServices": map[string]any{"com.apple.xpc." + l: true},
+			"RunAtLoad":    true,
+			"KeepAlive":    true,
+		}
+	}
+	doc := map[string]any{"LaunchDaemons": lds}
+	pruneLaunchdDoc(doc)
+	for _, l := range store {
+		job, ok := lds["/System/Library/LaunchDaemons/"+l+".plist"].(map[string]any)
+		if !ok {
+			t.Errorf("%s pruned from the cache", l)
+			continue
+		}
+		if _, ok := job["MachServices"]; !ok {
+			t.Errorf("%s lost its MachServices", l)
+		}
+		if _, ok := job["RunAtLoad"]; ok {
+			t.Errorf("%s still runs at load", l)
+		}
+		if _, ok := job["KeepAlive"]; ok {
+			t.Errorf("%s still kept alive", l)
+		}
+	}
+
+	db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
+	if err := os.MkdirAll(db, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	was := map[string]any{}
+	for _, l := range store {
+		was[l] = true
+	}
+	old, err := plist.MarshalIndent(was, plist.XMLFormat, "\t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(db, "disabled.plist"), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := disableDaemons(db, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disabled map[string]any
+	if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range store {
+		if _, off := disabled[l]; off {
+			t.Errorf("%s still disabled on a root that had it so", l)
+		}
+	}
+}
+
 // The wallpaper daemon's job follows the daemon, and the prune leaves the poster extensions
 // the daemon's image is drawn by (PhotosPosterProvider among them) where they are.
 func TestWallpaperJob(t *testing.T) {
