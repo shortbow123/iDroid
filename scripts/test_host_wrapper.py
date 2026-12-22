@@ -31,6 +31,7 @@ EXPECTED_HOST_ORDER = [
     "netiftest",
     "stattest",
     "xattrtest",
+    "iflisttest",
     "pkgspawntest",
     "bundletest",
     "bluetoothtest",
