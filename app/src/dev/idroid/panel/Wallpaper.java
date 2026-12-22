@@ -315,7 +315,7 @@ final class Wallpaper {
      */
     private static Result restartOr(Context c, Result otherwise) {
         File root = root(c);
-        if (!image(root).exists() || !Kernel.running()) return otherwise;
+        if (!image(root).exists() || !Kernel.running(c)) return otherwise;
         try {
             byte[] cache = readAll(new File(root, "System/Library/xpc/launchd.plist"));
             // A binary plist keeps its strings as they are: the key is in it once the job is.

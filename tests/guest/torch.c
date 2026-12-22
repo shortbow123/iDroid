@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/fileport.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -39,12 +40,15 @@ static int fail(const char* msg) {
 int main(void) {
   struct stat st;
   if (stat(TORCH_DEV, &st) != 0) return fail("stat");
+  if (pathconf(TORCH_DEV, _PC_LINK_MAX) <= 0) return fail("pathconf");
   if (!S_ISCHR(st.st_mode)) return fail("not a char device");
   if (access(TORCH_DEV, R_OK | W_OK) != 0) return fail("access R_OK|W_OK");
   if (access(TORCH_DEV, X_OK) == 0 || errno != EACCES) return fail("access X_OK should fail EACCES");
 
   int fd = open(TORCH_DEV, O_RDWR | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) return fail("open");
+  fileport_t port;
+  if (fileport_makeport(fd, &port) == 0) return fail("export writable torch");
 
   struct TorchStatus status;
   ssize_t n = read(fd, &status, sizeof status);

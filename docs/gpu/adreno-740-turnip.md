@@ -41,9 +41,10 @@ compile helpers, processes of their own that open a device too, have it preloade
 No change in reims-vgpu or in the runtime's loading.
 
 The app tries the driver the last host that took a device had first (`files/gpu-driver`, stamped
-with the package's install and the system's build: after an update of either, the device's own
-first again), then the other, once the first host has ended and freed the socket: on a device
-whose own driver is above the floor nothing changes.
+with the package's install, the system's build and the selected driver mode: changing any of them
+ignores the remembered winner and restores the selected mode's normal attempt order), then the
+other, once the first host has ended and freed the socket: on a device whose own driver is above
+the floor nothing changes.
 
 ## Built without Mesa's Android extension filter
 
@@ -100,7 +101,7 @@ On a Galaxy S23 (`SM-S911B`, Android 17 / One UI 9), turning UBWC back on with
 transitions (App Library, Safari tab overview), while the default `TU_DEBUG=noubwc` rendered
 cleanly.
 
-When the package carries Turnip, Settings → Turnip GPU Mode offers the default **Safe (No UBWC)**,
+When the package carries Turnip, Settings → Display and graphics → Turnip GPU Mode offers the default **Safe (No UBWC)**,
 **UBWC On + Flag Hint** (run E3), **UBWC On** (Turnip's own hint default), and **Sysmem Fallback**
 (`TU_DEBUG=sysmem,noubwc`). The choice takes effect the next time the host starts with Turnip;
 it does not change driver selection. Return to Safe if a compressed mode shows artifacts.

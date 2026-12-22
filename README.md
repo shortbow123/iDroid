@@ -46,9 +46,9 @@ emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's X
   shuts it down cleanly.
 - **Native speed.** iOS code runs directly on your phone's CPU with no instruction
   translation. After initial setup, iOS boots to the Home Screen in under a minute.
-- **Hardware-accelerated graphics (up to 120 FPS).** On supported GPUs, Metal runs on your
-  phone's GPU via Vulkan at up to your screen's refresh rate; otherwise iOS falls back to
-  CPU rendering.
+- **Hardware-accelerated graphics (up to 120 FPS).** Metal runs on your phone's GPU via
+  Vulkan at up to your screen's refresh rate. Devices without a supported GPU are not
+  supported; CPU rendering can be chosen there, and is slow.
 - **Full-screen touch, gestures, keys, and sound.** Displays edge-to-edge around camera
   cutouts, supports iOS edge swipes (Home, Control Center) and Android volume keys, and
   plays iOS audio through your speaker.
@@ -56,7 +56,16 @@ emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's X
   while internal listening services stay confined to loopback.
 - **Install `.ipa` apps.** Share an `.ipa` file to iDroid or open it with *"Install in
   iOS"* to install unencrypted builds onto the Home Screen. (App Store downloads are
-  encrypted and will not run.)
+  encrypted and will not run.) The same installer accepts IPA-format `.tipa` files.
+  For downloads inside iOS, install **iDroid Assistant** in Android settings
+  within iDroid, then share a file from Files to iDroid and confirm in iOS.
+  This does not provide TrollStore privileges.
+- **Browse an Android folder in Files (experimental).** Choose *Shared Android folder*
+  in iDroid settings and grant read access to one folder. In the iOS assistant, tap
+  *Connect or refresh Android folder*, then enable *iDroid* in *Files → Browse → … → Edit*.
+  Update the assistant in iDroid settings after upgrading the bundled provider.
+  Refresh from the assistant after changes. Stopping sharing blocks new reads but
+  does not erase copies already downloaded to iOS.
 
 ## How it works
 
@@ -71,7 +80,8 @@ Android phones and iPhones share the arm64 architecture, so iDroid replaces only
   rendering as fallback.
 - **Hardware described, not emulated.** The display, touch, volume keys, speaker, and motion
   sensors (accelerometer, gyroscope, magnetometer, with device motion and which way up the
-  phone is held, so the screen turns with it) are exposed directly to iOS as its own devices.
+  phone is held, so the screen turns with it), and the ambient light sensor (for True Tone)
+  are exposed directly to iOS as its own devices.
 
 For technical details, see [docs/architecture.md](docs/architecture.md) and
 [gpu/README.md](gpu/README.md).
@@ -84,16 +94,19 @@ The in-app setup guide checks your device automatically. See
 | Requirement | Details |
 | --- | --- |
 | **Processor** | arm64 with LSE atomics |
-| **Kernel** | Linux 5.13 or later (5.10 on some devices) |
-| **Memory** | 8 GB RAM |
+| **Kernel** | Linux 4.19+ without pointer authentication. With it, Linux 5.13+ or a kernel with PAC key control backported (e.g. Android 5.10 GKI). |
+| **Memory** | 6 GB RAM for iOS, 8 GB recommended. Support for 4 GB is experimental. Enable memory expansion if available. |
 | **Free storage** | 50 GB free (less when using a local IPSW file) |
-| **GPU** | Optional — Vulkan hardware rendering on supported GPUs (Qualcomm Adreno); falls back to CPU rendering otherwise |
+| **GPU** | Android 11 or later and a supported GPU ([KNOWN-ISSUES.md](KNOWN-ISSUES.md#gpu)). Other devices are not supported: iOS starts there only once you choose CPU rendering, which is slow. |
 | **Firmware** | iOS 27.2.1 for iPhone 14, downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
 
 ## Getting started
 
 1. Download the latest `iDroid-*.apk` from
    [Releases](https://github.com/tiann/iDroid/releases/latest), install it, and open it.
+   Untested builds of the latest code, made at every change, are the
+   [beta](https://github.com/tiann/iDroid/releases/tag/beta) pre-release; turn on
+   **Settings → About and updates → Beta builds** to be offered them in the app.
 2. Follow the first-run setup guide:
    - **Check device:** checks processor, kernel, memory, storage, and GPU.
    - **Allow processes:** lifts Android's child-process ("phantom process") limit
@@ -104,6 +117,58 @@ The in-app setup guide checks your device automatically. See
 3. **Boot iOS.** The first boot takes a few minutes at the Apple logo, like setting up a
    newly restored iPhone. Later boots take under a minute and go straight to the Home Screen
    (there is no lock screen, and the side button does not lock).
+
+### External keyboards
+
+Connect a physical keyboard to Android before boot or while iOS is running. The phone
+accepts up to eight keyboards independently, including standalone keypads that
+Android identifies by their ten numeric keypad keys. To select a layout in iOS, open
+**Settings → General → Keyboard → Hardware Keyboard**. Android forwards key presses.
+iOS handles input methods and key repeat. Leaving the panel releases held keys.
+Unplugging the last keyboard removes it from iOS and restores software input.
+Android can reserve system shortcuts and some keyboards handle Fn internally. Lock lights
+can follow iOS only when Android exposes them as individually controllable lights.
+
+### External mice
+
+Connect a mouse to Android before or while iOS is running. iOS receives up to eight
+independent mice with relative movement, horizontal and vertical scrolling and up to
+eight buttons when Android delivers the extra buttons as distinct keys. Apps can
+use `GCMouse` directly. iDroid does not draw a cursor or turn clicks into touches.
+If a typing keyboard also advertises a mouse, its pointer appears only after actual
+movement, a mouse button press or scrolling. Typing alone does not capture the pointer.
+
+For the iPhone system pointer, enable **Settings → Accessibility → Touch → AssistiveTouch**
+in iOS. **Pointer Style** controls automatic hiding. **Always Show Menu** controls the
+floating menu button.
+
+### Game controllers
+
+Connect up to four controllers to Android before boot or while iOS is running.
+Each has its own sticks, triggers, buttons, player indicator and vibration output.
+Disconnecting one releases its controls without resetting the others. Games use the
+system Game Controller framework. Controller-specific features depend on what Android
+exposes. Player lights and independent motors require support from the controller and
+Android. Nintendo player assignment stays in iOS because Android's Switch LED driver can
+block input across the entire phone. iDroid never opens a light session on these
+controllers or drives raw brightness LEDs as player indicators. Rumble needs Android
+to expose a controller vibrator. For instance, a Switch-compatible controller can
+provide motion but not vibration on a kernel built without Nintendo force feedback.
+
+A left and right Joy-Con automatically share one slot. Existing pairs stay together.
+Disconnect either half to use the other separately. With several unmatched
+halves, Android device order decides the pairs.
+
+On Android 12 or later, controllers can supply their own accelerometer and gyroscope
+and receive RGB light commands. DualShock 4 and DualSense touchpads need absolute
+Android touchpad events. Elite paddles and M1–M4 need distinct key codes. Buttons
+that firmware maps to the same codes as face buttons remain indistinguishable.
+An unambiguously matched USB controller headset can play the guest's audio. Other
+audio routes stay with Android. There is no controller microphone input, programmable
+DualSense trigger resistance, HD audio haptics or vendor configuration editor.
+
+For local builds, run `scripts/build-gamepad.sh` before `scripts/build-apk.sh` to include
+the feedback plug-in. No USB takeover or root is needed.
 
 ### Running in Docker
 
@@ -129,9 +194,9 @@ components.
 
 ### Troubleshooting & bug reports
 
-Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before opening an issue. To share logs for a bug
-report, long-press iDroid's icon → **Settings** → **Share logs** right after the problem
-(before reopening the app, as each boot overwrites the log) and attach the ZIP to a
+Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before opening an issue. Right after the problem,
+before reopening the app (each boot overwrites the log), long-press iDroid's icon →
+**Settings** → **Feedback and diagnostics** → **Share logs**. Attach the ZIP to a
 [bug report](https://github.com/tiann/iDroid/issues/new/choose).
 
 ## Documentation

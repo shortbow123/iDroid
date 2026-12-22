@@ -8,9 +8,27 @@
 set -e
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
-BT="$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -1)"
-JAR="$SDK/platforms/android-36/android.jar"
-[ -f "$JAR" ] || JAR="$(ls "$SDK"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)"
+JAR="$SDK/platforms/android-37.0/android.jar"
+[ -f "$JAR" ] || JAR="$SDK/platforms/android-37/android.jar"
+[ -f "$JAR" ] || { echo "Install Android SDK Platform 37" >&2; exit 1; }
+BT_VERSION=
+if [ -d "$SDK/build-tools" ]; then
+  BT_VERSION="$(ls "$SDK/build-tools" | sort -V | tail -1)"
+fi
+[ -n "$BT_VERSION" ] || { echo "build-apk.sh: install Android SDK Build-Tools under $SDK/build-tools" >&2; exit 1; }
+BT="$SDK/build-tools/$BT_VERSION"
+# The Windows SDK ships Java wrappers as .bat and native tools as .exe.
+tool() {
+  for cand in "$BT/$1" "$BT/$1.bat" "$BT/$1.exe"; do
+    if [ -f "$cand" ]; then printf '%s\n' "$cand"; return 0; fi
+  done
+  echo "build-apk.sh: missing $1 in $BT; install or repair Android SDK Build-Tools" >&2
+  return 1
+}
+AAPT2="$(tool aapt2)"
+D8="$(tool d8)"
+ZIPALIGN="$(tool zipalign)"
+APKSIGNER="$(tool apksigner)"
 O=build/apk
 # The version, from git: the name is the last tag's ("v0.3" makes 0.3), with what came after
 # it as git describe says it ("0.3-2-gabc1234", "-dirty" with uncommitted changes); the code
@@ -24,12 +42,42 @@ if [ -z "$VERSION_CODE" ]; then
   VERSION_CODE="$(git rev-list --count HEAD 2>/dev/null)"
   [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
 fi
-rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
-"$BT/aapt2" compile --dir app/res -o "$O/res.zip"
-"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" --custom-package dev.idroid.panel \
+# The zip of the APK's entries; without it nothing can be added to base.apk.
+command -v zip >/dev/null || { echo "build-apk.sh: no zip: it packs the APK (install zip, or zip.exe on Windows)"; exit 1; }
+rm -rf "$O" && mkdir -p "$O/classes" "$O/hidden-classes" "$O/dex" "$O/gen"
+"$AAPT2" compile --dir app/res -o "$O/res.zip"
+"$AAPT2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" --custom-package dev.idroid.panel \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
-javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
-"$BT/d8" --lib "$JAR" --min-api 26 --output "$O/dex" $(find "$O/classes" -name '*.class')
+if [ -d app/hidden-api ]; then
+  javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/hidden-classes" $(find app/hidden-api -name '*.java')
+fi
+JAVAC_CP="$JAR:$O/hidden-classes"
+# A runtime jar's name may hold a space: the glob is a list of paths, while `for rj in $RUNTIME_JARS`
+# would split such a name in two.
+for rj in app/libs/runtime/*.jar; do
+  [ -f "$rj" ] || continue
+  JAVAC_CP="$JAVAC_CP:$rj"
+done
+javac --release 8 -Xlint:-options -cp "$JAVAC_CP" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
+# d8 reads a file of its own arguments, which keeps the command line short: where the SDK's
+# wrapper is a batch file, the shell hands it to cmd.exe, which limits what a command line
+# may carry, and the app's classes are more than that.
+find "$O/classes" -name '*.class' > "$O/dex-args.txt"
+for rj in app/libs/runtime/*.jar; do
+  [ -f "$rj" ] || continue
+  printf '%s\n' "$rj" >> "$O/dex-args.txt"
+done
+"$D8" --lib "$JAR" --min-api 26 --output "$O/dex" "@$O/dex-args.txt"
+# The SDK's dexdump reads the dex back; Windows ships it as dexdump.exe, which `-x` does not
+# accept, so the leak check below would silently not run there.
+DEXDUMP=
+for cand in "$BT/dexdump" "$BT/dexdump.exe"; do
+  if [ -f "$cand" ]; then DEXDUMP="$cand"; break; fi
+done
+if [ -n "$DEXDUMP" ] && "$DEXDUMP" "$O/dex/classes.dex" | grep -qE "Class descriptor.*Landroid/(net/wifi/IWifiManager|bluetooth/IBluetoothManager|app/IActivityManager)"; then
+  echo "build-apk.sh: compile-only hidden-api stub leaked into classes.dex" >&2
+  exit 1
+fi
 (cd "$O/dex" && zip -q -j ../base.apk classes.dex)
 mkdir -p "$O/lib/arm64-v8a"
 cp build/android/ikernel "$O/lib/arm64-v8a/libikernel.so"
@@ -37,7 +85,7 @@ cp build/android/ikernel "$O/lib/arm64-v8a/libikernel.so"
 # runs as the app's (tools/display-relay.c), a program named as a library so that it is unpacked.
 NDK="${ANDROID_NDK:-$SDK/ndk/29.0.14206865}"
 CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/bin/aarch64-linux-android29-clang"
-"$CC" -O2 -Wall -Wextra -shared -fPIC -o "$O/lib/arm64-v8a/libidroidpanel.so" app/jni/display.c \
+"$CC" -O2 -Wall -Wextra -shared -fPIC -o "$O/lib/arm64-v8a/libidroidpanel.so" app/jni/display.c app/jni/video.c \
   -landroid -lnativewindow -llog -ldl
 "$CC" -O2 -Wall -Wextra -fPIE -pie -o "$O/lib/arm64-v8a/libidroidrelay.so" tools/display-relay.c
 (cd "$O" && zip -q base.apk lib/arm64-v8a/libikernel.so lib/arm64-v8a/libidroidpanel.so lib/arm64-v8a/libidroidrelay.so)
@@ -70,17 +118,16 @@ if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.
   fi
   (cd "$O" && zip -q -r base.apk lib/arm64-v8a/libgpuhost.so lib/arm64-v8a/libreims_vgpu.so \
     lib/arm64-v8a/libreims_vgpu_compile.so $GPU_ASSETS)
-  # Turnip and what loads it (scripts/build-gpu.sh driver), which the host takes where the
-  # device's own driver is below the floor (app/src/.../Gpu.java), with their licenses.
-  if [ -f build/gpu/driver/libvulkan_freedreno.so ]; then
+  # The Vulkan adapter works with the system driver even in builds without Mesa.
+  if [ -f build/gpu/driver/libidroid_vulkan.so ]; then
     cp build/gpu/driver/*.so "$O/lib/arm64-v8a/"
     DRIVER_LIBS="$(cd build/gpu/driver && ls *.so | sed 's|^|lib/arm64-v8a/|')"
     (cd "$O" && zip -q base.apk $DRIVER_LIBS)
   else
-    echo "build-apk.sh: no build/gpu/driver: no Turnip where the device's driver is below the floor"
+    echo "build-apk.sh: no build/gpu/driver: no Vulkan adapter or bundled Mesa driver"
   fi
 else
-  echo "build-apk.sh: no build/gpu: the app will draw on the CPU"
+  echo "build-apk.sh: no build/gpu: the app will draw on the CPU, where that is chosen"
 fi
 # The firmware's preparation on the device (tools/fwprep, Go with cgo for LZFSE): what the
 # app's first-run guide runs after the download (app/src/.../FirmwareInstall.java).
@@ -93,7 +140,13 @@ if command -v go >/dev/null; then
   MODS="$(go env GOMODCACHE)"
   mkdir -p "$O/assets"
   {
-    echo "== Go $(go env GOVERSION)"; cat "$(go env GOROOT)/LICENSE"; echo
+    echo "== Go $(go env GOVERSION)"
+    go_lic=""
+    for cand in "$(go env GOROOT)/LICENSE" /usr/share/licenses/golang/LICENSE /usr/share/doc/golang/copyright; do
+      if [ -f "$cand" ]; then go_lic="$cand"; break; fi
+    done
+    if [ -n "$go_lic" ]; then cat "$go_lic"; else echo "(Go BSD-3-Clause license: https://go.dev/LICENSE)"; fi
+    echo
     go version -m build/android/fwprep | awk '$1 == "dep" { print $2, $3 }' | while read -r mod ver; do
       dir="$MODS/$(echo "$mod" | sed 's/[A-Z]/!&/g' | tr 'A-Z' 'a-z')@$ver"
       lic="$(ls "$dir"/LICENSE* "$dir"/LICENCE* "$dir"/COPYING* "$dir"/UNLICENSE* 2>/dev/null | head -1)"
@@ -106,10 +159,25 @@ if command -v go >/dev/null; then
 else
   echo "build-apk.sh: no Go: the app cannot prepare a downloaded firmware"
 fi
-# The licenses of Turnip and libadrenotools, where the package carries them (above).
-if [ -f "$O/lib/arm64-v8a/libvulkan_freedreno.so" ]; then
+# The GPU host library statically links third-party components (jemalloc).
+if [ -f "$O/lib/arm64-v8a/libreims_vgpu.so" ]; then
+  if [ ! -s build/gpu/host/LICENSES.txt ]; then
+    echo "build-apk.sh: missing build/gpu/host/LICENSES.txt (rebuild with scripts/build-gpu.sh lib host)" >&2
+    exit 1
+  fi
+  mkdir -p "$O/assets"
+  cat build/gpu/host/LICENSES.txt >> "$O/assets/NOTICES.txt"
+  (cd "$O" && zip -q base.apk assets/NOTICES.txt)
+fi
+# Both the standalone shim and a full driver build carry license notices.
+if [ -f "$O/lib/arm64-v8a/libidroid_vulkan.so" ]; then
   mkdir -p "$O/assets"
   cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
+  (cd "$O" && zip -q base.apk assets/NOTICES.txt)
+fi
+if [ -f app/libs/LICENSES.txt ]; then
+  mkdir -p "$O/assets"
+  cat app/libs/LICENSES.txt >> "$O/assets/NOTICES.txt"
   (cd "$O" && zip -q base.apk assets/NOTICES.txt)
 fi
 if [ -f build/camera/ISP.mediacapture ]; then
@@ -118,6 +186,14 @@ if [ -f build/camera/ISP.mediacapture ]; then
   (cd "$O" && zip -q base.apk assets/camera/ISP.mediacapture)
 else
   echo "build-apk.sh: no build/camera/ISP.mediacapture: guest camera unavailable"
+fi
+# The screen mirroring encoder (scripts/build-airplay.sh), put into the root at every boot as well.
+if [ -f build/guest-airplay/H264H7.videoencoder ]; then
+  mkdir -p "$O/assets/airplay"
+  cp build/guest-airplay/H264H7.videoencoder "$O/assets/airplay/"
+  (cd "$O" && zip -q base.apk assets/airplay/H264H7.videoencoder)
+else
+  echo "build-apk.sh: no build/guest-airplay: iOS cannot mirror its screen to an AirPlay receiver"
 fi
 # The speaker's driver (scripts/build-audio.sh), which the app puts into the root at every boot
 # (app/src/.../GuestFiles.java).
@@ -128,9 +204,29 @@ if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
 else
   echo "build-apk.sh: no build/guest-audio: iOS will have no sound device"
 fi
+if [ -f build/guest-gamepad/GamepadOutput.plugin/GamepadOutput ] &&
+   [ -f build/guest-gamepad/GamepadOutput.plugin/Info.plist ]; then
+  mkdir -p "$O/assets/gamepad"
+  cp -R build/guest-gamepad/GamepadOutput.plugin "$O/assets/gamepad/"
+  (cd "$O" && zip -q -r base.apk assets/gamepad)
+
+else
+  # The release workflow treats this prefix as an error; local partial builds may continue.
+  echo "build-apk.sh: no complete gamepad plug-in; run scripts/build-gamepad.sh for controller feedback"
+fi
+if [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
+  mkdir -p "$O/assets/audio-mac"
+  cp -R build/guest-audio-mac/iDroidAudio.driver "$O/assets/audio-mac/"
+  (cd "$O" && zip -q -r base.apk assets/audio-mac)
+else
+  echo "build-apk.sh: no build/guest-audio-mac: macOS will have no sound device"
+fi
 # GuestFiles installs the bundled daemons in /usr/libexec and registers their jobs.
 mkdir -p "$O/assets/daemons"
-for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns build/guest-wallpaper/idroid-wallpaperd; do
+for daemon in build/guest-installer/idroid-installd build/guest-installer/idroid-pkgclient \
+              build/guest-installer/idroid-map-snapshot.dylib build/guest-installer/idroid-sensors.dylib \
+              build/guest-dns/idroid-dns build/guest-location/idroid-location \
+              build/guest-wallpaper/idroid-wallpaperd; do
   if [ -f "$daemon" ]; then
     cp "$daemon" "$O/assets/daemons/"
   else
@@ -138,19 +234,38 @@ for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns b
   fi
 done
 (cd "$O" && zip -q -r base.apk assets/daemons)
-if [ -d build/guest-installer/clip ]; then
-  mkdir -p "$O/assets/clip"
-  cp -R build/guest-installer/clip/Payload "$O/assets/clip/"
-  (cd "$O" && zip -q -r base.apk assets/clip)
+mkdir -p "$O/assets/daemons-mac"
+if [ -f build/guest-dns/idroid-dns-mac ]; then
+  cp build/guest-dns/idroid-dns-mac "$O/assets/daemons-mac/idroid-dns"
+else
+  echo "build-apk.sh: no build/guest-dns/idroid-dns-mac"
+fi
+if [ -f build/guest-installer/idroid-mac-input ]; then
+  cp build/guest-installer/idroid-mac-input "$O/assets/daemons-mac/"
+else
+  echo "build-apk.sh: no build/guest-installer/idroid-mac-input"
+fi
+(cd "$O" && zip -q -r base.apk assets/daemons-mac)
+if [ -d build/guest-installer/share ]; then
+  mkdir -p "$O/assets/share"
+  cp -R build/guest-installer/share/Payload "$O/assets/share/"
+  (cd "$O" && zip -q -r base.apk assets/share)
 fi
 # The app's own license, for the settings' license page.
 mkdir -p "$O/assets" && cp LICENSE "$O/assets/LICENSE"
 (cd "$O" && zip -q base.apk assets/LICENSE)
-"$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
+# Tag names and overridden version names can hide the packaging revision.
+# Exclude all tags so even an exact tag gives the full object ID. An unpacked
+# archive inside another checkout must not pick up its parent's revision.
+if [ -e .git ] && revision=$(git describe --always --exclude='*' --abbrev=64 --dirty 2>/dev/null); then
+  printf '%s\n' "$revision" > "$O/assets/revision.txt"
+  (cd "$O" && zip -q base.apk assets/revision.txt)
+fi
+"$ZIPALIGN" -f 4 "$O/base.apk" "$O/aligned.apk"
 # One signing key for every build, so a new build installs over the last one.
 KS=build/debug.keystore
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
   -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
+"$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
 ls -l "$O/idroid.apk"
 echo "build-apk.sh: version $VERSION_NAME ($VERSION_CODE)"

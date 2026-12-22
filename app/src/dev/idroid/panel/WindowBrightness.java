@@ -10,6 +10,7 @@ import android.widget.Switch;
 
 /** Overrides only the panel's own window. No WRITE_SETTINGS or global changes. */
 final class WindowBrightness {
+    static final String GUEST = "windowBrightnessGuest";
     private static final String KEY = "windowBrightness";
 
     private static final String FOLLOW = "windowBrightnessFollowSystem";
@@ -32,9 +33,28 @@ final class WindowBrightness {
         return prefs.getBoolean(FOLLOW, !prefs.contains(KEY));
     }
 
+    static void apply(Activity a, int guest) {
+        if (guest >= 0 && prefs(a).getBoolean(GUEST, false) && Device.current(a) == Device.PHONE)
+            set(a.getWindow(), guest);
+        else apply(a);
+    }
+
     static void apply(Activity a) {
         SharedPreferences p = prefs(a);
         set(a.getWindow(), followsSystem(p) ? -1 : p.getInt(KEY, 50));
+    }
+
+    /** Dims only the phone window to minimum during external-display OLED blackout, or restores it. */
+    static void setBlackout(Activity a, boolean blackout) {
+        if (!blackout) {
+            apply(a);
+            return;
+        }
+        Window w = a.getWindow();
+        WindowManager.LayoutParams p = w.getAttributes();
+        if (p.screenBrightness == 0.01f) return;
+        p.screenBrightness = 0.01f;
+        w.setAttributes(p);
     }
 
     static Switch controls(Activity a, Window overlay, SeekBar bar) {

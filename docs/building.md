@@ -6,11 +6,12 @@ How to build iDroid from source, package the Android APK, deploy from a computer
 ## Build requirements
 
 - **macOS with Xcode:** the iOS SDK builds the components that run inside iOS
-  (`guest/audio`, `guest/dns`, `guest/installer`, `guest/wallpaper`, `tests/guest`, and the Metal
-  bundle).
-- **Android SDK & NDK:** Android SDK (platform 36, build-tools) and NDK 29.
+  (`guest/audio`, `guest/camera`, `guest/clipboard`, `guest/dns`, `guest/gamepad`, `guest/installer`, `guest/location`, `guest/maps`, `guest/panel`, `guest/share`, `guest/wallpaper`, `tests/guest`, and the Metal bundle).
+- **Android SDK & NDK:** Android SDK (platform 37, build-tools) and NDK 29.
 - **Build tools:** CMake, Ninja, a JDK, Go (see `tools/fwprep/go.mod`), and Python 3
   ([`uv`](https://github.com/astral-sh/uv) for `fw/isa_census.py`).
+- **Firmware preparation:** `patch` and zlib headers (`patch zlib1g-dev` on Debian
+  and Ubuntu). Xcode and the Android NDK ship zlib for their respective targets.
 - **Device communication:** `adb`.
 - **Hardware rendering (optional):** Rust via `rustup` (nightly toolchain pinned by
   `reims-vgpu` with target `aarch64-linux-android`). See [gpu/README.md](../gpu/README.md)
@@ -24,6 +25,20 @@ Environment variables used by the scripts:
 | `ANDROID_NDK` | Path to Android NDK 29 |
 | `ANDROID_SERIAL` | Target `adb` device serial (default: `emulator-5554`) |
 
+## Checking out on Windows
+
+The repository carries a `.gitattributes` that keeps shell scripts, Python scripts, patches
+(`gpu/patches/`) and the ABI test records in LF, so a Windows checkout with the default
+`core.autocrlf=true` does not put a CR in a shebang line or a patch hunk.
+
+A clone made before that file existed may still have CRLF in those files, and
+`git add --renormalize .` does not fix that: it only re-applies the conversion to the index and
+leaves the working-tree files as they are. After pulling the attributes, save any local work,
+then make a fresh clone or add a new worktree (`git worktree add --detach ../idroid-lf HEAD`,
+which works even when the branch is already checked out), and check with `git ls-files --eol`
+that the covered files show `w/lf`. No configuration change or
+normalization commit is needed.
+
 ## Building the APK
 
 Build each component and pack the APK:
@@ -31,9 +46,12 @@ Build each component and pack the APK:
 ```sh
 scripts/build.sh            # ikernel                   -> build/android/ikernel
 scripts/build-camera.sh     # Camera2 guest provider  -> build/camera
+scripts/build-airplay.sh    # screen mirroring encoder  -> build/guest-airplay
 scripts/build-audio.sh      # the speaker's driver      -> build/guest-audio
+scripts/build-gamepad.sh    # controller feedback      -> build/guest-gamepad
 scripts/build-dns.sh        # DNS for Network.framework -> build/guest-dns
-scripts/build-installer.sh  # the IPA installer         -> build/guest-installer
+scripts/build-installer.sh  # IPA installer, Maps/share/sensors and Mac input agent -> build/guest-installer
+scripts/build-location.sh   # the location daemon       -> build/guest-location
 scripts/build-wallpaper.sh  # the wallpaper daemon      -> build/guest-wallpaper
 scripts/build-apk.sh        # the Android app           -> build/apk/idroid.apk
 ```
@@ -46,10 +64,11 @@ To build the APK **with GPU hardware rendering**, fetch and build the GPU stack 
 `scripts/build-apk.sh` (details in [gpu/README.md](../gpu/README.md)):
 
 ```sh
-scripts/gpu-sources.sh      # clones & patches work/src/{reims-vgpu,metal2vulkan}
+scripts/gpu-sources.sh      # clones & patches the pinned GPU sources under work/src
 scripts/build-gpu.sh        # builds library, Metal bundle, and gpu-host -> build/gpu/
 scripts/build.sh
 scripts/build-audio.sh
+scripts/build-gamepad.sh
 scripts/build-dns.sh
 scripts/build-installer.sh
 scripts/build-wallpaper.sh
@@ -101,12 +120,44 @@ git-ignored `work/` directory:
 
 ### Inspecting IPSW images with `fwprep`
 
+Use `scripts/build-fwprep.sh` for the host and Android builds. Both builds and the
+Docker image use `tools/fwprep/with-apfs.sh` to apply `go-apfs.patch` to a temporary
+copy of the module pinned in `go.mod`. This keeps the Go module cache intact.
+Plain `go build` uses the upstream reader. To test the optimized reader locally,
+run these commands in `tools/fwprep`.
+
+```sh
+./with-apfs.sh test ./...
+./with-apfs.sh test -run '^TestReader' github.com/blacktop/go-apfs
+```
+
 `build/host/fwprep` (built by `scripts/build-fwprep.sh host`) can inspect and unpack AEA
-archives and APFS images directly on macOS ([`ipsw`](https://github.com/blacktop/ipsw) works
-too):
+archives, plain APFS images, and APFS-backed UDIF disk images (`.dmg`) directly on
+macOS ([`ipsw`](https://github.com/blacktop/ipsw) works too):
 
 ```sh
 build/host/fwprep ls IMAGE.aea [PATH]
 build/host/fwprep extract IMAGE.aea DEST [PATH]
 build/host/fwprep decrypt IMAGE.aea OUT
 ```
+
+For a Mac download, **Settings → Apps and files → Extract apps from a DMG**
+uses a separate command. Its first argument is the Mac instance directory,
+the parent of `root`. The second is a filename in `root/Users/darwin/Downloads`.
+
+```sh
+build/host/fwprep mac-apps MAC_HOME Example.dmg
+```
+
+This creates `Downloads/Example/` containing the top-level application bundles.
+Open that folder in Finder and double-click the app. The image is left in
+place. An existing destination is never replaced. No app is launched by
+extraction. The Mac instance reserves `mac-apps.new` for incomplete output.
+The next extraction or deleting the Mac removes an interrupted copy.
+
+The reader accepts unencrypted, single-file UDIF images with XML block tables,
+HFS+/HFSX or one supported APFS volume. The input and extracted files are each
+limited to 4 GiB in total. HFS+ files needing resource forks, filesystem
+compression or overflow extents and links leaving the bundle are unsupported.
+This does not mount the volume or run package installers. The firmware commands
+above still require APFS for disk images.

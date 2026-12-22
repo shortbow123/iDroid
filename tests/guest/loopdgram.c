@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/event.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <signal.h>
 #include <sys/time.h>
@@ -110,18 +111,19 @@ static int reply(int srv, const struct sockaddr_in* to, socklen_t to_len) {
 }
 
 // One query and its answer between a new client and the server, the answer waking a kqueue.
-static int exchange(int srv, int with_msg) {
+static int exchange(int srv, int with_msg, int flags) {
   int ok = 0;
   int cl = socket(AF_INET, SOCK_DGRAM, 0);
   int kq = kqueue();
-  struct kevent64_s ev = {.ident = (uint64_t)cl, .filter = EVFILT_READ, .flags = EV_ADD};
+  struct kevent64_s ev = {.ident = (uint64_t)cl, .filter = EVFILT_READ, .flags = EV_ADD | flags};
   struct timespec none = {0, 0}, wait = {3, 0};
   struct sockaddr_in from;
   socklen_t from_len;
   if (cl < 0 || kq < 0 || kevent64(kq, &ev, 1, 0, 0, 0, &none) != 0) {
     printf("client: setup errno %d\n", errno);
   } else if (send_to(cl, "query", 53) && take(srv, cl, "query", &from, &from_len) && reply(srv, &from, from_len)) {
-    if (kevent64(kq, 0, 0, &ev, 1, 0, &wait) != 1 || ev.ident != (uint64_t)cl)
+    if (kevent64(kq, 0, 0, &ev, 1, 0, &wait) != 1 || ev.ident != (uint64_t)cl ||
+        ev.filter != EVFILT_READ || (ev.flags & EV_ERROR))
       printf("client: no read event for the answer\n");
     else
       ok = answer(cl, with_msg, 53);
@@ -304,8 +306,16 @@ int main(void) {
     printf("server: getsockname is not 127.0.0.1:53\n");
     bad = 1;
   }
-  bad |= exchange(srv, 0);
-  bad |= exchange(srv, 1);
+  // A shared memory object must not open or unlink the private UDP listener.
+  int object = shm_open("udp53", O_RDWR | O_CREAT | O_EXCL, 0600);
+  if (object < 0 || shm_unlink("udp53") != 0) {
+    printf("server: independent shared memory name: errno %d\n", errno);
+    bad = 1;
+  }
+  if (object >= 0) close(object);
+  bad |= exchange(srv, 0, 0);
+  bad |= exchange(srv, 1, 0);
+  bad |= exchange(srv, 0, EV_CLEAR);
   bad |= bound_client(srv);
   bad |= time_limit(srv);
   bad |= duplicate(srv);
@@ -318,7 +328,7 @@ int main(void) {
   srv = server(53);
   if (srv < 0) bad = 1;
   else {
-    bad |= exchange(srv, 0);
+    bad |= exchange(srv, 0, 0);
     close(srv);
   }
   printf("loopback datagrams on a privileged port: %s\n", bad ? "failed" : "ok");

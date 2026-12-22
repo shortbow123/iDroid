@@ -17,6 +17,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "base.h"
+#include "encoder.h"
+
+extern bool cameraEncoderStarting(void);
+
 #define TORCH_DEVICE "/dev/idroid-torch"
 #define TORCH_REQUEST_MAGIC 0x52544449u /* 'IDTR' */
 #define TORCH_STATUS_MAGIC 0x53544449u  /* 'IDTS' */
@@ -40,39 +45,24 @@ struct __attribute__((packed)) TorchStatus {
   uint32_t max_strength;
   float level;
 };
-extern int CMDerivedObjectCreate(CFAllocatorRef, const void *, const void *,
-                                 CFTypeRef *);
+
 extern const void *FigCaptureDeviceGetClassID(void),
     *FigCaptureStreamGetClassID(void);
-extern void *CMBaseObjectGetDerivedStorage(CFTypeRef);
 
-typedef int (*CopyProperty)(CFTypeRef, CFStringRef, CFAllocatorRef,
-                            CFTypeRef *);
-typedef int (*SetProperty)(CFTypeRef, CFStringRef, CFTypeRef);
-struct Base {
-  uintptr_t version;
-  size_t storage;
-  void *equal;
-  int (*invalidate)(CFTypeRef);
-  void (*finalize)(CFTypeRef);
-  void *description;
-  CopyProperty copy;
-  SetProperty set;
-  void *barrier, *protocols;
-};
-struct Table {
-  const void *reserved;
-  const struct Base *base;
-  const void *methods;
-};
 struct StreamState {
   pthread_mutex_t lock;
   pthread_cond_t done;
   bool lockInit;
   NSMutableDictionary *properties;
   bool hasStillOutput;
+  bool outputsChanged;
   int width, height;
   bool front;
+  /* The kernel device the stream opens (its byte to the app: 5 back, 6 ultra wide, 7 front),
+     the Fig port type and the profile's uniqueName (fwprep's iDroidStream, iDroidPortType). */
+  const char *device;
+  CFStringRef port;
+  CFStringRef unique;
   int control; /* fd + 1 while active, zero-initialized by Core Media */
   int torchFd; /* /dev/idroid-torch fd + 1 while active */
   float torchLevel;
@@ -309,6 +299,7 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   (void)a;
   *out = NULL;
   struct StreamState *state = CMBaseObjectGetDerivedStorage(o);
+  enum { minFrameRate = 15, maxFrameRate = 30 };
   NSDictionary *empty = [NSDictionary dictionary];
   NSDictionary *configuration =
       @{@"Width" : @(state->width),
@@ -322,13 +313,13 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
         @{@"PrimaryScaler" : configuration, @"StillImage" : configuration},
     @"VideoOutputHandlers" : [NSDictionary dictionary],
     @"VideoOutputsEnabled" : [NSDictionary dictionary],
-    @"MinimumFrameRate" : @15,
-    @"MaximumFrameRate" : @30,
+    @"MinimumFrameRate" : @(minFrameRate),
+    @"MaximumFrameRate" : @(maxFrameRate),
 
     @"SupportedColorSpaces" : @[ @0 ],
     @"FormatIndex" : @0,
-    @"PortType" : state->front ? @"PortTypeFront" : @"PortTypeBack",
-    @"UniqueID" : state->front ? @"Front Camera" : @"Back Camera"
+    @"PortType" : (NSString *)state->port,
+    @"UniqueID" : (NSString *)state->unique
   };
   if (CFEqual(k, CFSTR("TorchLevel"))) {
     if (!torch_host_has_flash(state)) return -12784;
@@ -381,8 +372,11 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
         @"SensorWidth" : @(state->width),
         @"SensorHeight" : @(state->height),
         @"FormatDescription" : (id)fmt,
-        @"VideoMaxFrameRate" : @30,
-        @"VideoMinFrameRate" : @15
+        @"VideoMaxFrameRate" : @(maxFrameRate),
+        @"VideoMinFrameRate" : @(minFrameRate),
+        // Without this, AVCaptureDeviceFormat.maxExposureDuration is zero.
+        // Round up to whole microseconds; Fig caps it at exactly 1/minFrameRate.
+        @"VideoMaxIntegrationTime" : @((1000000 + minFrameRate - 1) / minFrameRate)
       } ]);
       CFRelease(fmt);
     }
@@ -413,6 +407,10 @@ static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
   pthread_mutex_lock(&state->lock);
   if (!state->properties)
     state->properties = [[NSMutableDictionary alloc] init];
+  if (CFEqual(k, CFSTR("VideoOutputsEnabled")) ||
+      CFEqual(k, CFSTR("VideoOutputHandlers")) ||
+      CFEqual(k, CFSTR("VideoOutputConfigurations")))
+    state->outputsChanged = true;
   old = [state->properties[(NSString *)k] retain];
   if (v)
     state->properties[(NSString *)k] = (id)v;
@@ -508,7 +506,42 @@ static bool supported_size(struct FrameSize size) {
          (uint64_t)size.width * size.height <= 4096 * 3072;
 }
 
-static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, bool front) {
+// Fig supplies a handler and pool per enabled output. A video-data consumer
+// can have a different pool from the preview. Only StillImage takes tag 1.
+// Called with the stream lock held. The pump owns the snapshot during callbacks.
+static NSArray *stream_outputs(NSDictionary *props, bool *hasStill, bool starting) {
+  NSDictionary *enabled = props[@"VideoOutputsEnabled"];
+  NSMutableArray *outputs = [NSMutableArray array];
+  *hasStill = false;
+  for (NSString *name in enabled) {
+    if (![name isKindOfClass:[NSString class]] ||
+        ![enabled[name] respondsToSelector:@selector(boolValue)] || ![enabled[name] boolValue])
+      continue;
+    BOOL still = [name isEqualToString:@"StillImage"];
+    BOOL preview = [name isEqualToString:@"PrimaryScaler"];
+    id handler = props[@"VideoOutputHandlers"][name];
+    id config = props[@"VideoOutputConfigurations"][name];
+    id block = [handler isKindOfClass:[NSDictionary class]] ? handler[@"PixelBufferHandler"] : nil;
+    id pool = [config isKindOfClass:[NSDictionary class]] ? config[@"BufferPool"] : nil;
+    if (!block || block == [NSNull null] || !pool || pool == [NSNull null]) {
+      // Preserve the startup contract for the two advertised outputs. Fig may
+      // set the three dictionaries separately while preview is running.
+      if (starting && (preview || still)) return nil;
+      continue;
+    }
+    *hasStill |= still;
+    NSDictionary *output = @{@"BufferPool" : pool, @"PixelBufferHandler" : block,
+                             @"StillImage" : @(still)};
+    if (preview)
+      [outputs insertObject:output atIndex:0];
+    else
+      [outputs addObject:output];
+  }
+  return outputs;
+}
+
+static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
+  NSArray *outputs = nil;
   struct StreamState *state = CMBaseObjectGetDerivedStorage(stream);
   uint8_t *buf = NULL;
   int count = 0;
@@ -527,16 +560,47 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, b
     buf = malloc(8 + capacity * 3 / 2);
     int64_t first = 0;
     CMTime base = kCMTimeInvalid;
-    while (buf) {
+    // The viewfinder and recorder both retain buffers from this continuous output.
+    // Bound the backlog without limiting individual still requests.
+    NSDictionary *captureLimits = @{(id)kCVPixelBufferPoolAllocationThresholdKey : @6};
+    // VT holds source buffers while MediaCodec starts and returns its parameter sets.
+    // Allow up to 400 ms more at 30 fps, including the first replies after setup.
+    NSDictionary *startupLimits = @{(id)kCVPixelBufferPoolAllocationThresholdKey : @18};
+    int drainFrames = 0;
+    while (buf && active) {
       uint8_t tag = 0;
       if (!read_all(fd, &tag, 1) || tag > 1) break;
       int frameWidth = sizes[tag].width, frameHeight = sizes[tag].height;
       if (!read_all(fd, buf, 8 + (size_t)frameWidth * frameHeight * 3 / 2)) break;
-      pthread_mutex_lock(&state->lock);
-      active = (state->session == session && state->control != 0);
-      pthread_mutex_unlock(&state->lock);
-      if (!active) break;
       @autoreleasepool {
+        NSArray *previous = nil;
+        pthread_mutex_lock(&state->lock);
+        active = (state->session == session && state->control != 0);
+        if (active && (!outputs || state->outputsChanged)) {
+          previous = outputs;
+          outputs = [stream_outputs(state->properties, &state->hasStillOutput, false) retain];
+          state->outputsChanged = false;
+        }
+        pthread_mutex_unlock(&state->lock);
+        [previous release];
+        if (!active) break;
+        int64_t ts;
+        memcpy(&ts, buf, sizeof(ts));
+        if (!first) {
+          first = ts;
+          base = CMClockGetTime(CMClockGetHostTimeClock());
+        }
+        CMTime pts = CMTimeAdd(base, CMTimeMake(ts - first, 1000000000));
+        NSDictionary *limits = captureLimits;
+        if (tag == 0) {
+          if (cameraEncoderStarting()) {
+            drainFrames = 3;
+            limits = startupLimits;
+          } else if (drainFrames) {
+            --drainFrames;
+            limits = startupLimits;
+          }
+        }
         for (NSDictionary *output in outputs) {
           BOOL still = [output[@"StillImage"] boolValue];
           if (still != (tag == 1))
@@ -544,33 +608,38 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, b
           CVPixelBufferPoolRef pool = (CVPixelBufferPoolRef)output[@"BufferPool"];
           FrameHandler emit = output[@"PixelBufferHandler"];
           CVPixelBufferRef pixel = NULL;
-          if (CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pixel))
-            break;
-          if (!fill_nv12(pixel, buf + 8, frameWidth, frameHeight)) {
+          if (CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+                  NULL, pool, still ? NULL : (CFDictionaryRef)limits, &pixel))
+            continue;  // a busy pool must not starve the other consumers
+          OSType format = CVPixelBufferGetPixelFormatType(pixel);
+          if ((format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
+               format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ||
+              !fill_nv12(pixel, buf + 8, frameWidth, frameHeight)) {
             CVPixelBufferRelease(pixel);
             continue;
           }
-          int64_t ts;
-          memcpy(&ts, buf, sizeof(ts));
-          if (!first) {
-            first = ts;
-            base = CMClockGetTime(CMClockGetHostTimeClock());
-          }
-          CMTime pts = CMTimeAdd(base, CMTimeMake(ts - first, 1000000000));
           CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey,
                                 kCVImageBufferYCbCrMatrix_ITU_R_601_4,
                                 kCVAttachmentMode_ShouldPropagate);
           CVBufferSetAttachment(pixel, CFSTR("MetadataDictionary"),
-                                (CFTypeRef) @{@"PortType" : front ? @"PortTypeFront" : @"PortTypeBack"},
+                                (CFTypeRef) @{@"PortType" : (NSString *)port},
                                 kCVAttachmentMode_ShouldPropagate);
           emit(pixel, pts);
           if (output == outputs.firstObject)
             count++;
           CVPixelBufferRelease(pixel);
+          // A handler can stop its own stream without waiting for the pump.
+          if (output != outputs.lastObject) {
+            pthread_mutex_lock(&state->lock);
+            active = state->session == session && state->control != 0;
+            pthread_mutex_unlock(&state->lock);
+            if (!active) break;
+          }
         }
       }
     }
   }
+  [outputs release];
   free(buf);
   close(fd);
   int staleControl = -1;
@@ -608,33 +677,17 @@ static int start_stream(CFTypeRef stream) {
     pthread_mutex_unlock(&state->lock);
     return 0;
   }
-  NSDictionary *props = state->properties;
-  NSMutableArray *outputs = [NSMutableArray array];
-  BOOL hasStillOutput = NO;
-  for (NSString *name in @[ @"PrimaryScaler", @"StillImage" ]) {
-    if (![props[@"VideoOutputsEnabled"][name] boolValue])
-      continue;
-    id block = props[@"VideoOutputHandlers"][name][@"PixelBufferHandler"];
-    id pool = props[@"VideoOutputConfigurations"][name][@"BufferPool"];
-    if (!block || block == [NSNull null] || !pool) {
-      pthread_mutex_unlock(&state->lock);
-      return -12780;
-    }
-    BOOL still = [name isEqualToString:@"StillImage"];
-    hasStillOutput |= still;
-    [outputs addObject:@{@"BufferPool" : pool, @"PixelBufferHandler" : block,
-                         @"StillImage" : @(still)}];
-  }
-  if (!outputs.count) {
+  bool hasStillOutput;
+  if (!stream_outputs(state->properties, &hasStillOutput, true).count) {
     pthread_mutex_unlock(&state->lock);
     return -12780;
   }
-  bool front = state->front;
+  CFStringRef port = state->port;
+  const char *device = state->device;
   uint64_t expectedSession = state->session;
   pthread_mutex_unlock(&state->lock);
 
-  int fd = open(front ? "/dev/idroid-camera-front-stream" : "/dev/idroid-camera-stream",
-                O_RDWR | O_CLOEXEC);
+  int fd = open(device, O_RDWR | O_CLOEXEC);
   if (fd < 0) {
     perror("camera-provider open");
     return -12780;
@@ -671,7 +724,7 @@ static int start_stream(CFTypeRef stream) {
   pthread_mutex_unlock(&state->lock);
   dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
                  ^{
-                   pump(stream, fd, session, outputs, front);
+                   pump(stream, fd, session, port);
                  });
   return 0;
 }
@@ -681,6 +734,9 @@ static void stream_dispose(CFTypeRef o) {
   struct StreamState *state = CMBaseObjectGetDerivedStorage(o);
   [state->properties release];
   state->properties = nil;
+  if (state->port) CFRelease(state->port);
+  if (state->unique) CFRelease(state->unique);
+  state->port = state->unique = NULL;
   if (state->lockInit) {
     pthread_cond_destroy(&state->done);
     pthread_mutex_destroy(&state->lock);
@@ -742,8 +798,19 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
   NSArray *devices = profile[@"AVCaptureDevices"];
   for (NSDictionary *device in devices) {
     NSString *name = device[@"uniqueName"];
-    BOOL front = [name isEqualToString:@"Front Camera"];
-    if (!front && ![name isEqualToString:@"Back Camera"]) continue;
+    if (![name isKindOfClass:[NSString class]]) continue;
+    // fwprep names each prepared device's stream; a profile prepared before it did, by name.
+    int kind = [device[@"iDroidStream"] intValue];
+    if (!kind && [name isEqualToString:@"Front Camera"]) kind = 7;
+    if (!kind && [name isEqualToString:@"Back Camera"]) kind = 5;
+    const char *path = kind == 5 ? "/dev/idroid-camera-stream"
+                     : kind == 6 ? "/dev/idroid-camera-ultrawide-stream"
+                     : kind == 7 ? "/dev/idroid-camera-front-stream" : NULL;
+    if (!path) continue;
+    BOOL front = kind == 7;
+    NSString *port = device[@"iDroidPortType"];
+    if (![port isKindOfClass:[NSString class]])
+      port = front ? @"PortTypeFront" : kind == 6 ? @"PortTypeBackSuperWide" : @"PortTypeBack";
     NSDictionary *formats = device[@"MultiStream"][@"FigCaptureStreamFormats"];
     // Prepared profiles have one physical stream format per wide-angle lens.
     NSDictionary *format = formats.count == 1 ? [formats allValues].firstObject : nil;
@@ -758,6 +825,9 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     state->width = [format[@"SensorWidth"] intValue];
     state->height = [format[@"SensorHeight"] intValue];
     state->front = front;
+    state->device = path;
+    state->port = CFRetain((CFStringRef)port);
+    state->unique = CFRetain((CFStringRef)name);
     state->properties = [device[@"iDroidLensProperties"] mutableCopy];
     [streams addObject:(id)stream];
     CFRelease(stream);
@@ -768,4 +838,8 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     *(CFArrayRef *)CMBaseObjectGetDerivedStorage(*out) = CFArrayCreateCopy(alloc, (CFArrayRef)streams);
   fprintf(stderr, "camera-provider create %d\n", err);
   return err;
+}
+
+__attribute__((constructor)) static void registerCameraEncoder(void) {
+  registerVideoEncoder(kCMVideoCodecType_H264, nil);
 }

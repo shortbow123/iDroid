@@ -1,5 +1,22 @@
 # Contributing
 
+## Issues, discussions and pull requests
+
+Every issue, discussion and pull request is read; an automated review reads each pull
+request first. A mention of the maintainer does not move anything ahead, and replies come
+in batches, not as notifications arrive; asking again, in the same thread or another, does
+not either. Mention the maintainer when it is needed: a disagreement, a decision that is
+theirs to make, or work in several issues or pull requests to coordinate. Say what is
+needed in that comment. Otherwise, what helps is what the forms ask for: the logs for a
+bug, and for a pull request what you ran and what you saw.
+
+## Android settings and translations
+
+For a new setting, a change to user-facing text or a translation-only pull request,
+see [Settings and translations](docs/settings-and-translations.md). Run
+`python3 scripts/check-translations.py` from the repository root to check the resources.
+To see what's missing in a language, add e.g. `--missing values-es`.
+
 ## License
 
 iDroid is under the GNU GPL, version 3 or later ([LICENSE](LICENSE)). What you contribute

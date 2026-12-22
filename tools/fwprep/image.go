@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,16 +13,20 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
+	"time"
 
 	apfs "github.com/blacktop/go-apfs"
 	"github.com/blacktop/go-apfs/types"
+	"golang.org/x/sys/unix"
 
 	"idroid/tools/fwprep/aea"
 )
 
-// image is an APFS image open for reading: a plain one, or an AEA archive of one,
-// decrypted as it is read (with the key from Apple's key server). Its source allows
-// concurrent reads; an apfs.Reader does not, so each goroutine takes one of its own.
+// image is an APFS image open for reading: a plain one, an AEA archive of one
+// (decrypted as it is read with the key from Apple's key server), or an APFS-backed
+// UDIF disk image (.dmg; HFS+ images are not read). Its source allows concurrent
+// reads; an apfs.Reader does not, so each goroutine takes one of its own.
 type image struct {
 	path   string
 	file   *os.File
@@ -63,9 +68,35 @@ func openImageSource(path string, source io.ReaderAt, size int64) (*image, error
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		img.source, img.size = r, r.Size()
+		img.source, img.size = archiveReader{r, path}, r.Size()
+	} else if isUDIF(source, size) {
+		d, err := openUDIF(source, size)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		part, n, err := apfsPartition(d, d.Size())
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		img.source, img.size = part, n
 	}
 	return img, nil
+}
+
+// archiveReader names the archive in the errors of its reads: a segment that fails its
+// check is found only when it is read, long after the archive opened, and the app takes
+// the archive's path from the error to replace a damaged download.
+type archiveReader struct {
+	io.ReaderAt
+	path string
+}
+
+func (r archiveReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.ReaderAt.ReadAt(p, off)
+	if err != nil && err != io.EOF {
+		err = fmt.Errorf("%s: %w", r.path, err)
+	}
+	return n, err
 }
 
 func (img *image) reader() (*apfs.Reader, error) {
@@ -150,35 +181,64 @@ func ls(args []string) error {
 
 // Extraction ----------------------------------------------------------------------------
 
-// One goroutine walks the tree (directories, symbolic links, the list of files) and hands
-// the files, in the image's order, to `workers` goroutines that unpack them; hard links
-// and the directories' modes come last, once every file is there.
+// The walker creates parent directories before handing their children to the workers.
+// Empty directories (over 200,000 on the phone) can go straight to the workers too.
 
 type fileJob struct {
 	id        uint64
 	path, rel string
+	first     *fileTarget // nil for an empty directory
+}
+
+// All names of an inode share one write. Even if another worker gets there first,
+// the contents always go to the first path, whose parent the walker already made.
+type fileTarget struct {
+	path string
+	once sync.Once
+	err  error
+}
+
+type entryFilter func(dir string, entries []apfs.Entry) []apfs.Entry
+
+type extractOptions struct {
+	filter     entryFilter
+	afterWrite func(path string) error // once per inode, before making other names
+	// meta: the files' and folders' extended attributes and modification times too, and the
+	// guest's mode where the host's differs (disk images: hfs.go).
+	meta       bool
+	quarantine []byte
+}
+
+// metaReader is what meta needs of the volume (go-apfs-meta.patch).
+type metaReader interface {
+	Xattrs(id uint64, limit int64) ([]apfs.Xattr, error)
+}
+
+type volumeReader interface {
+	ReadDirID(id uint64) ([]apfs.Entry, error)
+	OpenFileID(id uint64) (*apfs.File, error)
+	Readlink(id uint64) (string, error)
 }
 
 type extractor struct {
-	img   *image
-	skip  func(rel string) bool
-	jobs  chan fileJob
-	first map[uint64]string // a file's first path, for its other names (hard links)
-	links [][2]string       // [first path, other path]
-	dirs  []dirMode         // in walk order: set backwards, children before parents
-	files atomic.Int64
-	bytes atomic.Int64
+	extractOptions
+	jobs    chan fileJob
+	first   map[uint64]*fileTarget
+	dirs    []dirMode // in walk order: set backwards, children before parents
+	files   atomic.Int64
+	bytes   atomic.Int64
+	dropped atomic.Int64 // meta: extended attributes too large for the host
 }
 
 type dirMode struct {
-	path string
-	mode fs.FileMode
+	path  string
+	mode  fs.FileMode
+	mtime int64 // meta: nanoseconds since 1970
 }
 
 // extract copies the tree under `from` (a path in the image) into dest, with the files'
-// permission bits, symbolic links and hard links. skip leaves out paths (relative to
-// `from`) it is true for.
-func extract(img *image, from, dest string, skip func(string) bool, progress func(files, bytes int64)) error {
+// permission bits, symbolic links and hard links. filter sees directories relative to from.
+func extract(img *image, from, dest string, opts extractOptions, progress func(files, bytes int64)) error {
 	walker, err := img.reader()
 	if err != nil {
 		return err
@@ -190,10 +250,16 @@ func extract(img *image, from, dest string, skip func(string) bool, progress fun
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
 	}
-	e := &extractor{img: img, skip: skip, jobs: make(chan fileJob, 4096), first: map[uint64]string{}}
+	// fwprep extracts one volume at a time. Give new entries their final mode on
+	// creation even under Android's 0077 umask, saving a chmod per entry. Defer
+	// group/other write access until the file or directory is populated.
+	oldMask := syscall.Umask(extractMask)
+	defer syscall.Umask(oldMask)
+	e := &extractor{extractOptions: opts, jobs: make(chan fileJob, 4096), first: map[uint64]*fileTarget{}}
 	done := make(chan struct{})
+	var reporter sync.WaitGroup
 	if progress != nil {
-		go func() {
+		reporter.Go(func() {
 			for {
 				select {
 				case <-done:
@@ -202,7 +268,7 @@ func extract(img *image, from, dest string, skip func(string) bool, progress fun
 					progress(e.files.Load(), e.bytes.Load())
 				}
 			}
-		}()
+		})
 	}
 
 	var wg sync.WaitGroup
@@ -231,7 +297,7 @@ func extract(img *image, from, dest string, skip func(string) bool, progress fun
 					continue // drain
 				default:
 				}
-				if err := e.file(r, buf, job); err != nil {
+				if err := e.unpack(r, buf, job); err != nil {
 					fail(err)
 				}
 			}
@@ -246,14 +312,18 @@ func extract(img *image, from, dest string, skip func(string) bool, progress fun
 	if failure == nil {
 		failure = e.finish()
 	}
+	if n := e.dropped.Load(); n > 0 {
+		fmt.Fprintf(os.Stderr, "fwprep: %d extended attributes too large for this file system left out\n", n)
+	}
 	close(done)
 	if progress != nil {
+		reporter.Wait() // no late byte counts in the next step
 		progress(e.files.Load(), e.bytes.Load())
 	}
 	return failure
 }
 
-func (e *extractor) dir(r *apfs.Reader, id uint64, dest, rel string, stop <-chan struct{}) error {
+func (e *extractor) dir(r volumeReader, id uint64, dest, rel string, stop <-chan struct{}) error {
 	select {
 	case <-stop:
 		return nil // a worker failed: extract reports its error
@@ -263,13 +333,25 @@ func (e *extractor) dir(r *apfs.Reader, id uint64, dest, rel string, stop <-chan
 	if err != nil {
 		return fmt.Errorf("%s: %w", rel, err)
 	}
+	if e.filter != nil {
+		entries = e.filter(rel, entries)
+	}
+	if rel != "" {
+		if len(entries) == 0 {
+			select {
+			case e.jobs <- fileJob{id: id, path: dest, rel: rel}:
+			case <-stop:
+			}
+			return nil
+		}
+		if err := e.mkdir(r, id, dest, false); err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+	}
 	for _, ent := range entries {
 		childRel := ent.Name
 		if rel != "" {
 			childRel = rel + "/" + ent.Name
-		}
-		if e.skip != nil && e.skip(childRel) {
-			continue
 		}
 		if strings.ContainsAny(ent.Name, "/\x00") || ent.Name == "." || ent.Name == ".." {
 			return fmt.Errorf("unsafe name %q in %s", ent.Name, rel)
@@ -277,14 +359,6 @@ func (e *extractor) dir(r *apfs.Reader, id uint64, dest, rel string, stop <-chan
 		path := filepath.Join(dest, ent.Name)
 		switch ent.Type {
 		case uint16(types.DT_DIR):
-			f, err := r.OpenFileID(ent.ID)
-			if err != nil {
-				return fmt.Errorf("%s: %w", childRel, err)
-			}
-			if err := os.Mkdir(path, 0o755); err != nil && !os.IsExist(err) {
-				return err
-			}
-			e.dirs = append(e.dirs, dirMode{path, unixMode(f.Mode) | 0o700})
 			if err := e.dir(r, ent.ID, path, childRel, stop); err != nil {
 				return err
 			}
@@ -298,13 +372,13 @@ func (e *extractor) dir(r *apfs.Reader, id uint64, dest, rel string, stop <-chan
 				return err
 			}
 		case uint16(types.DT_REG):
-			if first, ok := e.first[ent.ID]; ok {
-				e.links = append(e.links, [2]string{first, path})
-				continue
+			first := e.first[ent.ID]
+			if first == nil {
+				first = &fileTarget{path: path}
+				e.first[ent.ID] = first
 			}
-			e.first[ent.ID] = path
 			select {
-			case e.jobs <- fileJob{ent.ID, path, childRel}:
+			case e.jobs <- fileJob{ent.ID, path, childRel, first}:
 			case <-stop:
 				return nil
 			}
@@ -315,20 +389,101 @@ func (e *extractor) dir(r *apfs.Reader, id uint64, dest, rel string, stop <-chan
 	return nil
 }
 
-func (e *extractor) file(r *apfs.Reader, buf []byte, job fileJob) error {
-	f, err := r.OpenFileID(job.id)
+const extractMask = 0o022
+
+func (e *extractor) mkdir(r volumeReader, id uint64, path string, empty bool) error {
+	f, err := r.OpenFileID(id)
 	if err != nil {
-		return fmt.Errorf("%s: %w", job.rel, err)
+		return err
 	}
-	out, err := os.OpenFile(job.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	mode := e.modeOf(f.Mode) | 0o700
+	err = os.Mkdir(path, mode)
+	if err != nil && !os.IsExist(err) {
+		return err
+	}
+	if e.meta {
+		if err := markDownload(path, e.quarantine); err != nil {
+			return err
+		}
+		e.applyMeta(r, id, path, f.Mode, true)
+	}
+	if err != nil || mode&extractMask != 0 || e.meta {
+		if empty {
+			if e.meta {
+				t := time.Unix(0, f.ModTime)
+				defer os.Chtimes(path, t, t)
+			}
+			return os.Chmod(path, mode)
+		}
+		// Only the walker creates non-empty directories.
+		e.dirs = append(e.dirs, dirMode{path, mode, f.ModTime})
+	}
+	return nil
+}
+
+func (e *extractor) unpack(r volumeReader, buf []byte, job fileJob) error {
+	first := job.first
+	if first == nil {
+		return e.mkdir(r, job.id, job.path, true)
+	}
+	first.once.Do(func() {
+		first.err = e.file(r, buf, job.id, first.path)
+		if first.err == nil && e.afterWrite != nil {
+			first.err = e.afterWrite(first.path)
+		}
+	})
+	if first.err != nil {
+		return fmt.Errorf("%s: %w", job.rel, first.err)
+	}
+	if job.path != first.path {
+		if err := linkOrCopy(first.path, job.path); err != nil {
+			return err
+		}
+		return markDownload(job.path, e.quarantine)
+	}
+	return nil
+}
+
+// Android may deny hard links to an app. A copy needs the complete file too.
+func linkOrCopy(from, to string) error {
+	err := os.Link(from, to)
+	if err == nil {
+		return nil
+	}
+	// A denied link may not have checked whether the destination exists.
+	if removeErr := os.Remove(to); removeErr != nil && !os.IsNotExist(removeErr) {
+		return removeErr
+	}
+	if os.IsExist(err) && os.Link(from, to) == nil {
+		return nil
+	}
+	return copyFile(from, to)
+}
+
+func (e *extractor) file(r volumeReader, buf []byte, id uint64, path string) error {
+	f, err := r.OpenFileID(id)
+	if err != nil {
+		return err
+	}
+	mode := e.modeOf(f.Mode) | 0o600
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	existing := os.IsExist(err)
+	if existing {
+		out, err = os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	}
 	if err != nil {
 		return err
 	}
 	for off := int64(0); off < f.Size; {
 		n := min(int64(len(buf)), f.Size-off)
-		if _, err := f.ReadAt(buf[:n], off); err != nil && err != io.EOF {
+		got, err := f.ReadAt(buf[:n], off)
+		if err != nil && err != io.EOF {
 			out.Close()
-			return fmt.Errorf("%s: %w", job.rel, err)
+			return err
+		}
+		if int64(got) != n {
+			out.Close()
+			return io.ErrUnexpectedEOF
 		}
 		if _, err := out.Write(buf[:n]); err != nil {
 			out.Close()
@@ -337,39 +492,102 @@ func (e *extractor) file(r *apfs.Reader, buf []byte, job fileJob) error {
 		off += n
 		e.bytes.Add(n)
 	}
+	special := os.ModeSetuid | os.ModeSetgid | os.ModeSticky
+	if existing || mode&extractMask != 0 || mode&special != 0 {
+		if err := out.Chmod(mode); err != nil {
+			out.Close()
+			return err
+		}
+	}
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(job.path, unixMode(f.Mode)|0o600); err != nil {
-		return err
+	if e.meta {
+		if err := markDownload(path, e.quarantine); err != nil {
+			return err
+		}
+		e.applyMeta(r, id, path, f.Mode, false)
+		t := time.Unix(0, f.ModTime)
+		os.Chtimes(path, t, t)
+	}
+	if mode&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
+		var owner [8]byte
+		binary.LittleEndian.PutUint32(owner[0:4], f.UID)
+		binary.LittleEndian.PutUint32(owner[4:8], f.GID)
+		if err := unix.Setxattr(path, "user.idroid.owner", owner[:], 0); err != nil {
+			return fmt.Errorf("set set-id owner xattr %s: %w", path, err)
+		}
 	}
 	e.files.Add(1)
 	return nil
 }
 
-// finish makes the hard links (copies where the system refuses them: an app may not make
-// them on Android, SELinux) and gives the directories their modes, after their contents:
-// a directory without write permission is still filled.
-func (e *extractor) finish() error {
-	for _, l := range e.links {
-		os.Remove(l[1])
-		if err := os.Link(l[0], l[1]); err != nil {
-			if err := copyFile(l[0], l[1]); err != nil {
-				return err
+// applyMeta gives an unpacked file or folder its extended attributes (as ikernel keeps a
+// guest's: user.NAME) and, where the host's mode has more bits than the guest's, the guest's
+// in user.idroid.mode (darwin.cpp set_guest_mode).
+func (e *extractor) applyMeta(r volumeReader, id uint64, path string, m fs.FileMode, dir bool) {
+	if mr, ok := r.(metaReader); ok {
+		if list, err := mr.Xattrs(id, hfsMaxAttr); err == nil {
+			for _, x := range list {
+				if e.quarantine != nil && x.Name == "com.apple.quarantine" {
+					continue
+				}
+				value := x.Value
+				if x.Name == "com.apple.FinderInfo" {
+					value = append([]byte(nil), value...)
+					clearUnsetFinderLocation(value)
+					if allZero(value) {
+						continue
+					}
+				}
+				err := unix.Setxattr(path, "user."+x.Name, value, 0)
+				if err == unix.E2BIG || err == unix.ENOSPC || err == unix.ERANGE {
+					e.dropped.Add(1)
+				}
 			}
 		}
 	}
+	guest := uint32(m.Perm())
+	host := guest | 0o600
+	if dir {
+		host |= 0o700
+	}
+	if host != guest {
+		var b [2]byte
+		binary.LittleEndian.PutUint16(b[:], uint16(guest))
+		unix.Setxattr(path, "user.idroid.mode", b[:], 0)
+	}
+}
+
+// finish restores deferred directory modes, children before parents.
+func (e *extractor) finish() error {
 	for i := len(e.dirs) - 1; i >= 0; i-- {
 		if err := os.Chmod(e.dirs[i].path, e.dirs[i].mode); err != nil {
 			return err
+		}
+		if e.meta {
+			t := time.Unix(0, e.dirs[i].mtime)
+			os.Chtimes(e.dirs[i].path, t, t)
 		}
 	}
 	return nil
 }
 
-// unixMode keeps the permission bits; set-id bits mean nothing to the host's file system.
+// modeOf is the mode an entry is unpacked with: the firmware's keeps its set-ID bits (ikernel
+// applies XNU's set-ID exec rules to them); a disk image's (meta) does not, its volume being
+// mounted nosuid.
+func (e *extractor) modeOf(m fs.FileMode) fs.FileMode {
+	mode := unixMode(m)
+	if e.meta {
+		mode &^= fs.ModeSetuid | fs.ModeSetgid
+	}
+	return mode
+}
+
+// unixMode keeps the guest's permission and special bits. The host does not execute these
+// Mach-O files, but ikernel reads their mode/owner and emulates XNU's set-id exec rules.
 func unixMode(m fs.FileMode) fs.FileMode {
-	return m.Perm() | (m & fs.ModeSticky)
+	return m.Perm() | (m & (fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky))
 }
 
 func extractCmd(args []string) error {
@@ -385,7 +603,7 @@ func extractCmd(args []string) error {
 	if len(args) > 2 {
 		from = args[2]
 	}
-	return extract(img, from, args[1], nil, func(files, bytes int64) {
+	return extract(img, from, args[1], extractOptions{}, func(files, bytes int64) {
 		fmt.Printf("progress %d files %d bytes\n", files, bytes)
 	})
 }
@@ -420,7 +638,8 @@ func copyFile(from, to string) error {
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm()|0o600)
+	mode := unixMode(info.Mode())
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode|0o600)
 	if err != nil {
 		return err
 	}
@@ -431,5 +650,5 @@ func copyFile(from, to string) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Chmod(to, info.Mode().Perm())
+	return os.Chmod(to, mode)
 }
