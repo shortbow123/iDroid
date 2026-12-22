@@ -877,12 +877,18 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
   return read_value(*e, a[2], a[3]);
 }
 
-void init_boot_session_uuid() {
+void init_boot_session() {
   if (g_boot_session_uuid[0]) return;
+  // A quick guest restart must not backdate the new boot by a fixed minute.
+  // Use the same epoch as mach_absolute_time, including its initial offset.
+  timespec ts{};
+  clock_gettime(CLOCK_REALTIME, &ts);
+  const int64_t uptime_us = commpage::ticks_to_ns_saturating(commpage::absolute_time()) / 1000;
+  const int64_t boot_us = ts.tv_sec * 1000000LL + ts.tv_nsec / 1000 - uptime_us;
+  g_boottime = {boot_us / 1000000, static_cast<int32_t>(boot_us % 1000000), 0};
+
   uint8_t b[16]{};
   if (getrandom(b, sizeof b, 0) != static_cast<ssize_t>(sizeof b)) {
-    struct timespec ts{};
-    clock_gettime(CLOCK_REALTIME, &ts);
     uint64_t s1 = static_cast<uint64_t>(ts.tv_nsec) ^ (static_cast<uint64_t>(getpid()) << 32);
     uint64_t s2 = static_cast<uint64_t>(ts.tv_sec) ^ 0x9e3779b97f4a7c15ULL;
     memcpy(b, &s1, 8);

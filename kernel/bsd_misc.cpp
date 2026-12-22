@@ -184,7 +184,8 @@ PersonaTable* personas() {
     // What a set-up device has before anything asks: the mobile user's personal persona
     // (every process runs in it here) and the system proxy persona launchd looks up.
     shm::Hold h(g_personas->lock);
-    if (g_personas->n == 0) {
+    // tvOS usermanagerd registers all personas itself, including the system one.
+    if (g_personas->n == 0 && !identity::tv()) {
       // usermanagerd derives uid 501's personal persona unique string as this UUID and skips
       // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
       persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501,
@@ -359,14 +360,17 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // Said twice: in the file, and in launchd's exit status ('H' or 'R'), which the app
       // reads when the file could not be written whole.
       char marker[path::kMax + 32];
-      snprintf(marker, sizeof marker, "%s/../ikernel.reboot", path::root());
+      int mlen = snprintf(marker, sizeof marker, "%s/../ikernel.reboot", path::root());
       const char* word = halt ? "halt\n" : "restart\n";
-      FILE* f = fopen(marker, "w");
-      bool written = f && fputs(word, f) >= 0;
-      if (f && fclose(f) != 0) written = false;
-      if (!written) {
-        logf("ikernel: %s: %s", marker, strerror(errno));
-        unlink(marker);  // a partial file is no answer; the status still is
+      bool written = false;
+      if (mlen > 0 && static_cast<size_t>(mlen) < sizeof marker) {
+        FILE* f = fopen(marker, "w");
+        written = f && fputs(word, f) >= 0;
+        if (f && fclose(f) != 0) written = false;
+        if (!written) {
+          logf("ikernel: %s: %s", marker, strerror(errno));
+          unlink(marker);  // a partial file is no answer; the status still is
+        }
       }
       const int status = halt ? kRebootHaltStatus : kRebootRestartStatus;
       proc::on_exit(status << 8);
@@ -473,10 +477,13 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       if (cmd == 39 /*A_GETSFLAGS*/) {
         if (!a[1] || len < 8) { *out = Sys::fail(d::EINVAL_); return true; }
-        auto* t = audit_table();
-        shm::Hold h(t->lock);
-        auto* s = audit_find_locked(t, proc::asid());
-        uint64_t fl = s ? s->flags : 0;
+        uint64_t fl;
+        {
+          auto* t = audit_table();
+          shm::Hold h(t->lock);
+          auto* s = audit_find_locked(t, proc::asid());
+          fl = s ? s->flags : 0;
+        }
         if (!copy_out(a[1], &fl, 8)) { *out = Sys::fail(d::EFAULT_); return true; }
         *out = Sys::ok(0);
         return true;
@@ -583,7 +590,12 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           static std::atomic<uint32_t> next{1};
           p.id = static_cast<uint64_t>(getpid()) << 32 | next.fetch_add(1);
           p.port = (p.flags & 0x1 /*JOINABLE*/) ? ipc::kobject_port(mig::Kobj::kWorkInterval, p.flags) : 0;
-          *out = copy_out(a[2], &p, sizeof p) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
+          if (!copy_out(a[2], &p, sizeof p)) {
+            if (p.port) ipc::port_deallocate(p.port);
+            *out = Sys::fail(d::EFAULT_);
+            return true;
+          }
+          *out = Sys::ok(0);
           return true;
         }
         case 9: {  // GET_FLAGS: id is the port's name
@@ -594,7 +606,8 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
             return true;
           }
           CreateParams p{0, static_cast<uint32_t>(a[1]), static_cast<uint32_t>(flags)};
-          *out = copy_out(a[2], &p, sizeof p) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
+          if (!copy_out(a[2], &p, sizeof p)) { *out = Sys::fail(d::EFAULT_); return true; }
+          *out = Sys::ok(0);
           return true;
         }
         case 1: *out = Sys::fail(d::ENOTSUP_); return true;  // CREATE: removed from XNU
@@ -827,7 +840,11 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     case B_gethostuuid: {
       // (uuid_t, timespec*): the platform UUID (IOPlatformUUID), shared with IOKit
-      *out = copy_out(a[0], device_id::uuid_bytes(identity::mac()), 16) ? Sys::ok() : Sys::fail(d::EFAULT_);
+      if (!copy_out(a[0], device_id::uuid_bytes(identity::mac()), 16)) {
+        *out = Sys::fail(d::EFAULT_);
+        return true;
+      }
+      *out = Sys::ok();
       return true;
     }
     case B_getrusage: {
@@ -840,9 +857,12 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       struct rusage ru;
       if (who == RUSAGE_CHILDREN) proc::children_usage(&ru);
       else if (getrusage(who, &ru) != 0) { *out = Sys::fail(d::err(errno)); return true; }
-      uint8_t b[144];  // Darwin's struct rusage (darwin.cpp)
-      d::rusage_from_linux(ru, b);
-      *out = a[1] && !copy_out(a[1], b, sizeof b) ? Sys::fail(d::EFAULT_) : Sys::ok();
+      if (a[1]) {
+        uint8_t darwin[144];  // struct rusage as Darwin lays it out (rusage_from_linux)
+        d::rusage_from_linux(ru, darwin);
+        if (!copy_out(a[1], darwin, sizeof darwin)) { *out = Sys::fail(d::EFAULT_); return true; }
+      }
+      *out = Sys::ok();
       return true;
     }
     case B_setrlimit:

@@ -43,6 +43,7 @@
 #include "shm.h"
 #include "signals.h"
 #include "threads.h"
+#include "vm.h"
 #include "gen/trap_names.inc"
 
 namespace idroid { extern char g_exe_path[1024]; }
@@ -504,9 +505,29 @@ int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth
         // (not across these file systems, or not this kernel): by hand
         auto& buf = scratch.data;
         ssize_t r;
-        while ((r = read(in, buf, sizeof buf)) > 0)
-          if (write(out, buf, static_cast<size_t>(r)) != r) { e = d::err(errno); break; }
-        if (r < 0) e = d::err(errno);
+        while (!e) {
+          r = read(in, buf, sizeof buf);
+          if (r < 0) {
+            if (errno == EINTR) continue;
+            e = d::err(errno);
+            break;
+          }
+          if (r == 0) break;
+          size_t off = 0;
+          while (off < static_cast<size_t>(r)) {
+            ssize_t w = write(out, buf + off, static_cast<size_t>(r) - off);
+            if (w < 0) {
+              if (errno == EINTR) continue;
+              e = d::err(errno);
+              break;
+            }
+            if (w == 0) {
+              e = d::EIO_;
+              break;
+            }
+            off += static_cast<size_t>(w);
+          }
+        }
         break;
       }
     }
@@ -722,6 +743,7 @@ bool folds_names(const char* host_path, int fd, const struct stat& st, bool* kno
 Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist, uint64_t buf,
                    uint64_t size, uint64_t options, int fd = -1, bool dir_only = false,
                    BulkDirectory* bulk = nullptr) {
+  if (!bulk && size && !vm::range_in_guest(buf, size)) return Sys::fail(d::EFAULT_);
   uint32_t single[6];  // bitmapcount|reserved, common, vol, dir, file, fork
   if (!bulk && !copy_in(single, alist, sizeof single)) return Sys::fail(d::EFAULT_);
   const uint32_t* al = bulk ? bulk->attrs : single;
@@ -1828,7 +1850,11 @@ int pin_volume_path(const char* host_path, char* out, size_t cap, int* err) {
   }
   const char* slash = strrchr(host_path, '/');  // under /Volumes/: never the first
   char parent[path::kMax];
-  snprintf(parent, sizeof parent, "%.*s", static_cast<int>(slash - host_path), host_path);
+  int plen = snprintf(parent, sizeof parent, "%.*s", static_cast<int>(slash - host_path), host_path);
+  if (plen < 0 || static_cast<size_t>(plen) >= sizeof parent) {
+    *err = ENAMETOOLONG;
+    return -2;
+  }
   int dir = open(parent, O_PATH | O_DIRECTORY | O_CLOEXEC);
   if (dir < 0) {
     *err = errno;
@@ -1841,7 +1867,8 @@ int pin_volume_path(const char* host_path, char* out, size_t cap, int* err) {
     *err = errno;
     return -2;
   }
-  if (snprintf(out, cap, "/proc/self/fd/%d/%s", high, slash + 1) >= static_cast<int>(cap)) {
+  int olen = snprintf(out, cap, "/proc/self/fd/%d/%s", high, slash + 1);
+  if (olen < 0 || static_cast<size_t>(olen) >= cap) {
     close(high);
     *err = ENAMETOOLONG;
     return -2;
@@ -2539,6 +2566,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   int e;
   switch (n) {
     case B_statfs64: case B_fstatfs64: {
+      if (!vm::range_in_guest(a[1], 2168)) { *out = Sys::fail(d::EFAULT_); return true; }
       if (n == B_statfs64) {
         if ((e = path::resolve(gstr(a[0]), true, hp, gpath))) { *out = Sys::fail(e); return true; }
         if (sandbox::host_path_denied(hp, false)) { *out = Sys::fail(d::EPERM_); return true; }
@@ -2558,7 +2586,14 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       int n_mounts = 0;
       const Mount* ms = active_mounts(&n_mounts);
       if (!a[0]) { *out = Sys::ok(static_cast<uint64_t>(n_mounts)); return true; }
-      int max = static_cast<int>(a[1] / 2168), k = 0;
+      if (static_cast<int64_t>(a[1]) < 0) { *out = Sys::fail(d::EINVAL_); return true; }
+      uint64_t cap = a[1] / 2168;
+      int max = cap > static_cast<uint64_t>(n_mounts) ? n_mounts : static_cast<int>(cap);
+      if (max > 0 && !vm::range_in_guest(a[0], static_cast<uint64_t>(max) * 2168ull)) {
+        *out = Sys::fail(d::EFAULT_);
+        return true;
+      }
+      int k = 0;
       for (; k < n_mounts && k < max; ++k) {
         path::resolve(ms[k].on, true, hp);
         uint8_t sf[2168];
@@ -2622,7 +2657,11 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     case B_unlink: case B_unlinkat: {
       bool isat = n == B_unlinkat;
-      if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp))) { *out = Sys::fail(e); return true; }
+      const bool no_links = isat && (a[2] & d::AT_SYMLINK_NOFOLLOW_ANY_);
+      if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp, nullptr, no_links))) {
+        *out = Sys::fail(e);
+        return true;
+      }
       if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       if ((e = d::app_bundle_denies(hp, proc::cred().euid, proc::cred().egid, true))) { *out = Sys::fail(e); return true; }
@@ -2672,8 +2711,21 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_link: case B_linkat: {
       bool isat = n == B_linkat;
-      if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], true, hp)) ||
-          (e = at(isat ? static_cast<int64_t>(a[2]) : d::AT_FDCWD_, a[isat ? 3 : 1], false, hp2))) { *out = Sys::fail(e); return true; }
+      // link follows a last link of its first path; linkat only with AT_SYMLINK_FOLLOW, and
+      // otherwise links the link itself (Linux's link does not follow it either).
+      const uint32_t fl = isat ? static_cast<uint32_t>(a[4]) : 0;
+      const bool follow = !isat || (fl & d::AT_SYMLINK_FOLLOW_);
+      const bool no_links = fl & d::AT_SYMLINK_NOFOLLOW_ANY_;
+      if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], follow, hp, nullptr, no_links)) ||
+          (e = at(isat ? static_cast<int64_t>(a[2]) : d::AT_FDCWD_, a[isat ? 3 : 1], false, hp2, nullptr, no_links))) {
+        *out = Sys::fail(e);
+        return true;
+      }
+      // Where Android denied a hard link, link_fallback made the WebKit cache's hash and records
+      // links to one body. Such a link stands for the file the hard link would have named, so
+      // the body is linked again, whatever AT_SYMLINK_FOLLOW says.
+      char alias[path::kMax];
+      if (!follow && path::blob_alias(hp, alias)) snprintf(hp, sizeof hp, "%s", alias);
       if (sandbox::host_path_denied(hp, true) || sandbox::host_path_denied(hp2, true)) {
         *out = Sys::fail(d::EPERM_);
         return true;
@@ -2702,10 +2754,21 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_chmod: case B_fchmodat: {
       bool isat = n == B_fchmodat;
-      if (isat && (static_cast<uint32_t>(a[3]) & ~d::AT_ATTR_FLAGS_)) { *out = Sys::fail(d::EINVAL_); return true; }
-      if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], true, hp))) { *out = Sys::fail(e); return true; }
+      const uint32_t fl = isat ? static_cast<uint32_t>(a[3]) : 0;
+      if (fl & ~d::AT_ATTR_FLAGS_) { *out = Sys::fail(d::EINVAL_); return true; }
+      // A last link itself (AT_SYMLINK_NOFOLLOW, _ANY) is left as it is: its mode is not kept.
+      // A name ending in a slash is the folder a last link names (path::names_directory).
+      const bool as_dir = path::names_directory(gstr(a[isat ? 1 : 0]));
+      const bool follow = as_dir || !(fl & (d::AT_SYMLINK_NOFOLLOW_ | d::AT_SYMLINK_NOFOLLOW_ANY_));
+      const bool no_links = fl & d::AT_SYMLINK_NOFOLLOW_ANY_;
+      if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], follow, hp, nullptr, no_links))) {
+        *out = Sys::fail(e);
+        return true;
+      }
+      struct stat dst;
+      if (as_dir && stat(hp, &dst) == 0 && !S_ISDIR(dst.st_mode)) { *out = Sys::fail(d::ENOTDIR_); return true; }
       if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
-      int r = d::set_guest_mode(hp, -1, static_cast<uint32_t>(a[isat ? 2 : 1]));
+      int r = d::set_guest_mode(hp, -1, static_cast<uint32_t>(a[isat ? 2 : 1]), follow);
       *out = r ? Sys::fail(r) : Sys::ok();
       return true;
     }
@@ -2725,11 +2788,18 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // (path|fd, uid, gid) / fchownat(dirfd, path, uid, gid, flag); -1 keeps a value
       struct stat st;
       if (n == B_fchownat && (static_cast<uint32_t>(a[4]) & ~d::AT_ATTR_FLAGS_)) { *out = Sys::fail(d::EINVAL_); return true; }
-      bool follow = n != B_lchown && !(n == B_fchownat && (a[4] & 0x20 /*AT_SYMLINK_NOFOLLOW*/));
+      const bool no_links = n == B_fchownat && (a[4] & d::AT_SYMLINK_NOFOLLOW_ANY_);
       int fd = n == B_fchown ? static_cast<int>(a[0]) : -1;
+      // A name ending in a slash is the folder a last link names (path::names_directory).
+      const bool as_dir = fd < 0 && path::names_directory(gstr(a[n == B_fchownat ? 1 : 0]));
+      bool follow = as_dir || (n != B_lchown &&
+                               !(n == B_fchownat && (a[4] & (d::AT_SYMLINK_NOFOLLOW_ | d::AT_SYMLINK_NOFOLLOW_ANY_))));
       if (fd < 0) {
-        e = n == B_fchownat ? at(static_cast<int64_t>(a[0]), a[1], follow, hp) : path::resolve(gstr(a[0]), follow, hp);
+        e = n == B_fchownat ? at(static_cast<int64_t>(a[0]), a[1], follow, hp, nullptr, no_links)
+                            : path::resolve(gstr(a[0]), follow, hp);
         if (e) { *out = Sys::fail(e); return true; }
+        struct stat dst;
+        if (as_dir && stat(hp, &dst) == 0 && !S_ISDIR(dst.st_mode)) { *out = Sys::fail(d::ENOTDIR_); return true; }
         if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       }
       int r = fd >= 0 ? fstat(fd, &st) : follow ? stat(hp, &st) : lstat(hp, &st);
@@ -2755,7 +2825,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         uint32_t len = (req >> 16) & 0x1FFF;
         ILOG(kMissing, "%s request %#x ('%c' %u, %u bytes): zeroes", bsd_name(n), req,
              static_cast<char>((req >> 8) & 0xFF), req & 0xFF, len);
-        if ((req & 0x40000000u) && a[2] && len) memset(gp<uint8_t>(a[2]), 0, len);
+        if ((req & 0x40000000u) && a[2] && len) {
+          if (!vm::range_in_guest(a[2], len)) { *out = Sys::fail(d::EFAULT_); return true; }
+          memset(gp<uint8_t>(a[2]), 0, len);
+        }
         *out = Sys::ok();
         return true;
       }
@@ -2938,9 +3011,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         int64_t sec;
         if (!copy_in(&sec, a[4], 8)) { *out = Sys::fail(d::EFAULT_); return true; }
         int64_t sub = 0;
-        int32_t us;
-        if (ps ? !copy_in(&sub, a[4] + 8, 8) : !copy_in(&us, a[4] + 8, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
-        if (!ps) sub = int64_t{us} * 1000;
+        if (ps) {
+          if (!copy_in(&sub, a[4] + 8, 8)) { *out = Sys::fail(d::EFAULT_); return true; }
+        } else {
+          int32_t us;
+          if (!copy_in(&us, a[4] + 8, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+          sub = int64_t{us} * 1000;
+        }
         if (sec < 0 || sub < 0 || sub >= 1000000000ll) { *out = Sys::fail(d::EINVAL_); return true; }
         if (sec > INT32_MAX / 1000) {
           timeout = INT32_MAX;
@@ -3206,6 +3283,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(d::EFAULT_);
         return true;
       }
+      if (a[3] && !vm::range_in_guest(a[2], a[3])) {
+        *out = Sys::fail(d::EFAULT_);
+        return true;
+      }
       constexpr uint32_t kRequired = 0x1u /*ATTR_CMN_NAME*/ | 0x80000000u /*RETURNED_ATTRS*/;
       if (al[2] || (al[1] & kRequired) != kRequired || (al[5] & kForkValidMask)) {
         *out = Sys::fail(d::EINVAL_);
@@ -3291,6 +3372,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_getxattr: case B_fgetxattr: {
       // (path|fd, name, value, size, position, options)
+      if (a[2] && a[3] && !vm::range_in_guest(a[2], a[3])) { *out = Sys::fail(d::EFAULT_); return true; }
       char nm[256];
       if ((e = xattr_name(gstr(a[1]), nm, sizeof nm))) { *out = Sys::fail(e); return true; }
       ssize_t r;
@@ -3305,6 +3387,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_setxattr: case B_fsetxattr: {
+      if (a[2] && a[3] && !vm::range_in_guest(a[2], a[3])) { *out = Sys::fail(d::EFAULT_); return true; }
       char nm[256];
       if ((e = xattr_name(gstr(a[1]), nm, sizeof nm))) { *out = Sys::fail(e); return true; }
       // decmpfs's attribute, as on a file system without it (XNU: ENOTSUP): nothing here
@@ -3483,7 +3566,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_getlogin:
-      *out = a[0] && a[1] >= 5 && !copy_out(a[0], "root", 5) ? Sys::fail(d::EFAULT_) : Sys::ok();
+      if (a[0] && a[1] >= 5 && !copy_out(a[0], "root", 5)) { *out = Sys::fail(d::EFAULT_); return true; }
+      *out = Sys::ok();
       return true;
     case B_getpriority:
       *out = a[0] == 6 ? proc::get_darwin_role(static_cast<int32_t>(a[1])) : Sys::ok(0);
@@ -3502,6 +3586,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // unmount(2) of an attached disk image's volume (Finder's eject, umount, diskutil):
       // it goes, and its files with it (kernel/diskimage.cpp).
       if (n == B_unmount && unmount_attached(gstr(a[0]), a[1], out)) return true;
+      // diskarbitrationd's automount of the internal disk's other APFS volumes (VM, Recovery,
+      // Update, xART...) under /Volumes: nothing would be there but an empty folder in Finder.
+      if (n == B_mount && d::g_macos_ssv && !strncmp(gstr(a[1]), "/Volumes/", 9)) {
+        ILOG(kMissing, "mount %s %s: refused", gstr(a[0]), gstr(a[1]));
+        *out = Sys::fail(d::EPERM_);
+        return true;
+      }
       if (n == B_mount || n == B_unmount)
         ILOG(kMissing, "%s %s: pretended", bsd_name(n), n == B_mount ? gstr(a[1]) : gstr(a[0]));
       else
