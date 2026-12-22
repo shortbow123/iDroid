@@ -43,6 +43,9 @@ namespace {
 using namespace idroid::gen;
 namespace d = idroid::darwin;
 
+template <typename T>
+T* gp(uint64_t addr) { return reinterpret_cast<T*>(addr); }
+
 // Zeroes n bytes of the guest's memory at dst as copyout would: false where it is not the
 // guest's (EFAULT).
 bool zero_out(uint64_t dst, uint64_t n) {

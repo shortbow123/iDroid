@@ -49,6 +49,7 @@ bool start_time_of(int32_t, int64_t*, int32_t*) { return false; }
 }  // namespace idroid::proc
 
 bool idroid::memobj::prepare_write(uint64_t, uint64_t) { return false; }
+bool idroid::vm::write_held(uint64_t) { return false; }
 
 namespace {
 
