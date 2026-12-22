@@ -2203,6 +2203,8 @@ public final class SettingsActivity extends Activity {
                     v -> toggleFollow());
         pictureDetail = row(g, getString(R.string.wallpaper_picture), getString(R.string.wallpaper_picture_detail), v -> choosePicture());
         if (!Wallpaper.canFollow()) paragraph(getString(R.string.wallpaper_no_follow));
+    }
+
     /** Whether a system is being deleted (deleteSystem), on the main thread. */
     private static boolean deleting;
 
