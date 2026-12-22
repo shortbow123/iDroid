@@ -3445,17 +3445,17 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     if (!get) {
       if (domain != AF_INET) return Sys::fail(d::EINVAL_);
       if (a[4] < sizeof(uint32_t)) return Sys::fail(d::EINVAL_);
-      if (!vm::range_in_guest(a[3], sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
-      uint32_t index = *gp<uint32_t>(a[3]);
+      uint32_t index;
+      if (!copy_in(&index, a[3], sizeof index)) return Sys::fail(d::EFAULT_);
       if (index && index != iflist::kLo0Index && index != kInterfaceIndex) return Sys::fail(d::ENXIO_);
       return Sys::ok();
     }
-    if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
-    auto* len = gp<socklen_t>(a[4]);
-    if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
-    if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
-    *gp<int>(a[3]) = 0;
-    *len = sizeof(int);
+    socklen_t len;
+    if (!copy_in(&len, a[4], sizeof len)) return Sys::fail(d::EFAULT_);
+    if (len < sizeof(int)) return Sys::fail(d::EINVAL_);
+    const int none = 0;
+    len = sizeof(int);
+    if (!copy_out(a[3], &none, sizeof none) || !copy_out(a[4], &len, sizeof len)) return Sys::fail(d::EFAULT_);
     return Sys::ok();
   }
   const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;
