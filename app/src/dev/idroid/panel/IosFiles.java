@@ -46,7 +46,7 @@ import java.util.Locale;
  */
 public final class IosFiles extends DocumentsProvider {
     private static final String TAG = "iDroid";
-    static final String AUTHORITY = "dev.idroid.panel.files";
+    static final String AUTHORITY = "com.kip.idroid.files";
 
     private static final String FILES = "files", MOBILE = "mobile";
     private static final String DOWNLOADS = "downloads";

@@ -47,7 +47,7 @@ or invalid reply ends the session and reports the error for the remaining
 frames and the final drain. Pausing the activity keeps the session open.
 Closing the camera link disconnects all encoder sessions.
 
-Run `python3 spikes/camera/test-encoder.py --package dev.idroid.panel` with
+Run `python3 spikes/camera/test-encoder.py --package com.kip.idroid` with
 the app in front to test two hardware sessions of each codec, keyframes and chroma order
 without opening either lens, and the bit rate of the HEVC one. The first session pauses for longer than the
 socket handshake timeout before sending the final frame.

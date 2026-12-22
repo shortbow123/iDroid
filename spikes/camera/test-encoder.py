@@ -83,7 +83,7 @@ COLORS = [(81, 90, 240), (145, 54, 34), (41, 240, 110), (235, 128, 128),
           (16, 128, 128), (170, 166, 16), (106, 202, 222)]
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--package", default="dev.idroid.panel")
+parser.add_argument("--package", default="com.kip.idroid")
 args = parser.parse_args()
 bridge = ["adb", "shell", "-T", "run-as", args.package, "toybox", "nc", "-W", "8", "-U", "files/camera.sock"]
 w, h = 1280, 720

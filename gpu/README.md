@@ -273,7 +273,7 @@ Keep the diagnostic window short, then remove the option so the next host boot
 is back to its defaults. For the app (its `files/` directory):
 
 ```sh
-adb shell -T "run-as dev.idroid.panel sh" <<'EOF'
+adb shell -T "run-as com.kip.idroid sh" <<'EOF'
 set -e
 if [ -e files/gpu-host.args.before ]; then
   echo 'files/gpu-host.args.before already exists; restore it first' >&2
@@ -290,8 +290,8 @@ EOF
 #  - blanking or backgrounding: the app hides its display; the requests record
 #    state=none (an explicit clear is surface 0 with result 0; a hidden-display
 #    fallback reports IOReturn 0xe00002c7 for an individual present, or swap 0x2).
-adb shell run-as dev.idroid.panel cat files/gpu-host.log > gpu-host-trace.log
-adb shell "run-as dev.idroid.panel sh -c 'if [ -e files/gpu-host.args.before ]; then mv files/gpu-host.args.before files/gpu-host.args; else rm -f files/gpu-host.args; fi'"
+adb shell run-as com.kip.idroid cat files/gpu-host.log > gpu-host-trace.log
+adb shell "run-as com.kip.idroid sh -c 'if [ -e files/gpu-host.args.before ]; then mv files/gpu-host.args.before files/gpu-host.args; else rm -f files/gpu-host.args; fi'"
 ```
 
 For a development boot, use `HOST_FLAGS='--trace-frames -v' scripts/boot-gpu.sh`

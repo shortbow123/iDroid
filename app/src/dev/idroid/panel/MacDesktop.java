@@ -17,7 +17,7 @@ final class MacDesktop {
     static final int DEFAULT_WIDTH = 1920, DEFAULT_HEIGHT = 1080, DEFAULT_DPI = 160;
     // MediaFormat.COLOR_RANGE_FULL (1), COLOR_STANDARD_BT709 (1), COLOR_TRANSFER_SDR_VIDEO (3).
     static final String FULL_RANGE_COLOR_OPTIONS = "color-range=1,color-standard=1,color-transfer=3";
-    static final String PACKAGE_ID = "dev.idroid.panel";
+    static final String PACKAGE_ID = "com.kip.idroid";
     static final String SCRCPY_RELEASES_URL = "https://github.com/Genymobile/scrcpy/releases";
 
     private MacDesktop() { }

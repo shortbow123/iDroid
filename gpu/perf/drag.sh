@@ -38,7 +38,7 @@ else
   SW='for i in 1 2 3 4; do swipe 1037 1328 183 1328 500; swipe 183 1328 1037 1328 500; done'
 fi
 swipe='swipe() {
-  dumpsys window | grep -aF mCurrentFocus= | grep -qF " dev.idroid.panel/" || exit 1
+  dumpsys window | grep -aF mCurrentFocus= | grep -qF " com.kip.idroid/" || exit 1
   input swipe "$@" || exit 1
 }'
 L=$(adb shell "dumpsys SurfaceFlinger --list | grep -a -o 'iDroid panel#[0-9]*' | head -1")

@@ -32,7 +32,7 @@ python3 spikes/avc/probe.py --build-guest /tmp/avc
 python3 spikes/avc/probe.py --guest /path/to/avc
 ```
 
-The default package is `dev.idroid.panel`. Use `--package` to select a
+The default package is `com.kip.idroid`. Use `--package` to select a
 different debuggable build. The runner uses temporary directories in
 `/data/local/tmp`, the app cache and the guest's `/private/var/tmp`. It
 removes them on exit while ADB is connected. It starts a separate kernel

@@ -122,7 +122,7 @@ def device(package, guest, dex):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--package", default="dev.idroid.panel")
+    parser.add_argument("--package", default="com.kip.idroid")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--build-guest", type=Path, help="only build the guest and save it here")
     group.add_argument("--guest", type=Path, help="use a trusted local build of guest.c instead of xcrun")

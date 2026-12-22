@@ -101,8 +101,8 @@ would find nothing to do.
 For a measurement, a replay can be asked by hand, and ended with `stop`:
 
 ```
-adb shell run-as dev.idroid.panel touch files/gpu/precompile/force
-adb shell run-as dev.idroid.panel cat files/gpu/precompile/progress
+adb shell run-as com.kip.idroid touch files/gpu/precompile/force
+adb shell run-as com.kip.idroid cat files/gpu/precompile/progress
 ```
 
 ## How replay runs, and how it is throttled
@@ -182,7 +182,7 @@ App Switcher. It waits 4 s in each and returns Home. Around each open it snapsho
 | Arm | Setup |
 | --- | --- |
 | W: warm | Normal boot with warm caches. The floor. |
-| C: cold, no replay | `run-as dev.idroid.panel rm -rf files/gpu/.cache/reims-vgpu-rt`, boot, run the script right after the Home Screen. |
+| C: cold, no replay | `run-as com.kip.idroid rm -rf files/gpu/.cache/reims-vgpu-rt`, boot, run the script right after the Home Screen. |
 | R: cold, replay done | Same wipe and `touch files/gpu/precompile/force`, boot, wait for `progress` to read `done`, then run the script. |
 | R0: cold, replay racing | Same wipe and `force`, run the script while `progress` still reads `running`. |
 
