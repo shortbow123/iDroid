@@ -26,6 +26,7 @@
 #include "panel_clients.h"
 #include "loader.h"
 #include "log.h"
+#include "memobj.h"
 #include "path.h"
 #include "proc.h"
 #include "sensors.h"

@@ -2969,16 +2969,29 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // (struct pollfd*, nfds, timeout ms): the layout and the low event bits are Linux's.
       uint32_t nfds = static_cast<uint32_t>(a[1]);
       if (nfds > 4096) { *out = Sys::fail(d::EINVAL_); return true; }
-      // The array is copied in and back out, as XNU's poll does (EFAULT where it cannot be).
-      std::vector<struct pollfd> gfds(nfds);
-      if (nfds && !copy_in(gfds.data(), a[0], nfds * sizeof gfds[0])) { *out = Sys::fail(d::EFAULT_); return true; }
-      std::vector<struct pollfd> fds(gfds);
-      for (auto& f : fds) f.events = static_cast<short>((f.events & 0x3f) | ((f.events & 0xc0) ? POLLIN : 0));
+      struct pollfd stack_fds[64];
+      short stack_events[64];
+      std::vector<struct pollfd> heap_fds;
+      std::vector<short> heap_events;
+      struct pollfd* fds = stack_fds;
+      short* orig_events = stack_events;
+      if (nfds > 64) {
+        heap_fds.resize(nfds);
+        heap_events.resize(nfds);
+        fds = heap_fds.data();
+        orig_events = heap_events.data();
+      }
+      const size_t bytes = static_cast<size_t>(nfds) * sizeof(struct pollfd);
+      if (nfds > 0 && !copy_in(fds, a[0], bytes)) { *out = Sys::fail(d::EFAULT_); return true; }
+      for (uint32_t i = 0; i < nfds; ++i) {
+        orig_events[i] = fds[i].events;
+        fds[i].events = static_cast<short>((fds[i].events & 0x3f) | ((fds[i].events & 0xc0) ? POLLIN : 0));
+      }
       const int timeout = static_cast<int>(a[2]);
       int r;
       {
         threads::BlockingGuard bg(timeout != 0);
-        r = poll(fds.data(), nfds, timeout);
+        r = poll(fds, nfds, timeout);
       }
       if (r < 0) { *out = Sys::fail(d::err(errno)); return true; }
       for (uint32_t i = 0; i < nfds; ++i) {
@@ -2990,7 +3003,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         fds[i].events = orig_events[i];
         fds[i].revents = ev;
       }
-      if (nfds && !copy_out(a[0], gfds.data(), nfds * sizeof gfds[0])) { *out = Sys::fail(d::EFAULT_); return true; }
+      if (nfds > 0 && !copy_out(a[0], fds, bytes)) { *out = Sys::fail(d::EFAULT_); return true; }
       *out = Sys::ok(static_cast<uint64_t>(r));
       return true;
     }
