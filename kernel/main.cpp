@@ -19,6 +19,7 @@
 #include "battery.h"
 #include "bluetooth.h"
 #include "bluetooth_audio.h"
+#include "cellular.h"
 #include "cpu_topo.h"
 #include "darwin.h"
 #include "device_id.h"
@@ -385,6 +386,7 @@ int main(int argc, char** argv) {
   trap::init_boot_session();
   iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report
+  cellular::init();  // the same for the phone's SIM cards
   sensors::init();  // the same for location fixes
   wifi::init();
   torch::init();  // before the first fork: shared torch state and requests
@@ -406,6 +408,7 @@ int main(int argc, char** argv) {
   fileport::init();
   if (darwin::g_macos_ssv) tcp_endpoints::init();
   memobj::init();
+  if (first_pid == 1) memobj::start_collector();
   iosurface::init();
   iokit::init_input();
   // A GPU device recorded on a host: the accelerator Metal finds answers for it.

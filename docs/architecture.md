@@ -92,7 +92,10 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
 5. **Data volume (`fwprep data`).** Creates what a restore leaves on an iPhone: Data volume
    directories, persona manifest, finished Setup Assistant state, missing-hardware daemons
    disabled, lock screen switched off (`SBDontLockEver` as a managed preference; keep it
-   with `-lockscreen` / `IDROID_LOCKSCREEN=1`), and the sparse APFS disk image formatted by
+   with `-lockscreen` / `IDROID_LOCKSCREEN=1`, or at boot prep from the app's Lock Screen
+   setting via `fwprep job -lockscreen`, which also presses the guest side button on
+   leaving/returning; there is no guest passcode, so it is not protection), and the
+   sparse APFS disk image formatted by
    the firmware's own `newfs_apfs` (what `/dev/disk0s1` reads as for boot-time `fsck`; the
    files themselves live in the root directory).
 6. **Launchd jobs (`fwprep job`).** Registers iDroid's own guest daemons into the firmware's
@@ -337,6 +340,14 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   `locationd` can use the receiver. It resumes from the latest Android fix two seconds after
   the last receiver disconnects, allowing a short reconnect. Apps still ask `locationd`,
   which answers as the user allowed each of them.
+- **Mobile signal (`CellularLink.java`).** iOS has no baseband here. Where the user turns this on,
+  the phone's SIM cards (signal bars, carrier, network type) go over the battery link while
+  iDroid is in front, and `idroid-cellular` (`guest/cellular`) waits for each report in
+  `net.idroid.cellular` and publishes it as an override of iOS's status bar data
+  (SystemStatus's `STStatusBarOverridesStatusDomainPublisher`). Only the status bar and Control
+  Center's header change: CoreTelephony still reports no SIM card. SpringBoard keeps the
+  overrides in `StatusBarOverrides.archive` over a restart, so `GuestFiles` deletes that before
+  each boot, and installs the daemon only while the setting is on.
 - **Audio (`AudioLink.java`).** Plays speaker audio from the audio link through an Android
   `AudioTrack` while the app is on screen. iOS controls its own volume with the volume keys,
   and Android's media volume scales on top.
@@ -604,10 +615,11 @@ The normal default network remains under Android's control. The mDNS
 responder chooses its source per datagram.
 
 The option also restores the phone's CarPlay launch jobs through
-`fwprep job -carplay` and exposes `/dev/idroid-carplay-encoder` to
-`airplayd` so the `H264H7.videoencoder` plug-in registers `ftvc` on
-this boot. The phone's separate HEVC mirroring and camera paths
-continue to use their existing devices.
+`fwprep job -carplay`. The display's encoder does not depend on it: on any
+iPhone boot the kernel exposes `/dev/idroid-carplay-encoder` to `airplayd`
+and the `H264H7.videoencoder` plug-in registers `ftvc` there, which screen
+mirroring uses too when `airplayd` encodes H.264 itself. The phone's separate
+HEVC mirroring and camera paths continue to use their existing devices.
 
 #### Low energy discovery
 
@@ -790,7 +802,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `fw/` | `isa_census.py` (which instructions the firmware's cache uses) |
 | `tools/fwprep/` | firmware preparation (Go), on device and host alike: AEA/APFS extraction, shared cache (`cache.go`), IOKit registry (`registry.go`), Data volume (`data.go`), launchd job cache (`launchd.go`); built by `scripts/build-fwprep.sh` |
 | `tools/` | `panel.py` (panel and audio link client), `display-relay.c`, `gen_logo.py`, `gen_mig_names.py`, `gen_trap_names.py` |
-| `guest/airplay/` | VideoToolbox encoder plug-in (`H264H7.videoencoder`) for AirPlay HEVC mirroring and opt-in CarPlay `ftvc` ([guest/airplay/README.md](../guest/airplay/README.md), `scripts/build-airplay.sh`) |
+| `guest/airplay/` | VideoToolbox encoder plug-in (`H264H7.videoencoder`) for AirPlay HEVC mirroring and `ftvc` (H.264, AirPlay and CarPlay) ([guest/airplay/README.md](../guest/airplay/README.md), `scripts/build-airplay.sh`) |
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
 | `guest/gamepad/` | GameController HID feedback plugin (haptics, lights, sensors) (`scripts/build-gamepad.sh`) |
@@ -798,6 +810,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/carplay/` | [Wireless CarPlay](../guest/carplay/README.md) `ftvc` display encoder helpers (built into `H264H7.videoencoder` by `scripts/build-airplay.sh`) |
 | `guest/camera/` | Camera2 capture provider for the D27 guest (`scripts/build-camera.sh`) |
 | `guest/clipboard/` | on-demand plain-text clipboard helper between Android and iOS |
+| `guest/cellular/` | the phone's signal in iOS's status bar, as overrides of its data (`scripts/build-cellular.sh`) |
 | `guest/location/` | location daemon: the host's fixes to `locationd` as a simulated location (`scripts/build-location.sh`) |
 | `guest/maps/` | Maps widget snapshot adapter: MapKit draws in-process so Home Screen widgets are not a black surface (`scripts/build-installer.sh`) |
 | `guest/panel/` | Core Motion plugin that publishes Android sensor samples to iOS (`idroid-sensors.dylib`, `scripts/build-installer.sh`) |

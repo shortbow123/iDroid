@@ -7,6 +7,7 @@
     <string name="phone_quality_no_clock">状态栏不显示时间</string>
     <string name="phone_pixel_perfect">逐像素显示</string>
     <string name="phone_pixel_perfect_detail">窗口足够大时，iPhone 画面按 1:1 居中显示，留出黑边。窗口较小时，画面会缩小以适应窗口。</string>
+    <string name="phone_points_iphone14">iPhone 14 · 390 × 844 点，适用于键盘遮挡输入框的应用</string>
     <string name="phone_points">宽 %1$d 点 · 点数越少，界面越大</string>
     <string name="phone_points_native">宽 %1$d 点 · 以 3× 渲染时与当前屏幕的分辨率一致</string>
     <string name="phone_points_auto">自动 · 宽 %1$d 点（%2$s，按 %3$d× 渲染，适应屏幕）</string>
@@ -21,4 +22,6 @@
     <string name="settings_dynamic_island_always">始终显示</string>
     <string name="settings_dynamic_island_detail">由 iOS 自己显示灵动岛，取代 iPhone 14 的刘海，大小随界面大小而定。“有实时活动时显示”只在有实时活动时出现；“始终显示”在空闲时也显示药丸，与 iPhone 一致。下次在 iPhone 上启动时生效。</string>
     <string name="phone_points_auto_cpu">自动 · 使用 CPU 渲染时为 %1$d 点（%2$s，2×）</string>
+    <string name="settings_lock_screen">锁屏</string>
+    <string name="settings_lock_screen_detail">离开 iDroid 或安卓屏幕熄灭时锁定 iOS，返回时唤醒到 iOS 自己的锁屏。上滑解锁。访客没有密码，这不提供保护；请依靠安卓的锁屏。开关后请重启 iOS。</string>
 </resources>

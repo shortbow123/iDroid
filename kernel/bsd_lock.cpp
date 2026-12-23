@@ -15,18 +15,10 @@
 #include "darwin.h"
 #include "proc.h"
 #include "threads.h"
-#include "vm.h"
 
 namespace idroid::trap {
 
 namespace d = idroid::darwin;
-
-namespace {
-
-template <typename T>
-T* gp(uint64_t addr) { return reinterpret_cast<T*>(addr); }
-
-}  // namespace
 
 Sys do_fcntl_lock(int fd, int cmd, uint64_t arg) {
   // Darwin's struct flock: start, len, pid, type (1 read, 2 unlock, 3 write), whence.
@@ -53,7 +45,8 @@ Sys do_fcntl_lock(int fd, int cmd, uint64_t arg) {
     // struct flocktimeout: the flock, then a timespec. Linux has no timed lock wait:
     // cap each sleep at 5 ms and count actual elapsed time since the first conflict.
     struct { int64_t sec, nsec; } to;
-    if (!copy_in(&to, arg + sizeof df, sizeof to)) return Sys::fail(d::EFAULT_);
+    if (arg > UINT64_MAX - sizeof df || !copy_in(&to, arg + sizeof df, sizeof to))
+      return Sys::fail(d::EFAULT_);
     // Widen before scaling the guest's 64-bit seconds; keep sub-ms timeouts intact.
     const auto timeout_ns = static_cast<__int128>(to.sec) * 1000000000 + to.nsec;
     int64_t start_ns = -1;
